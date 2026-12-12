@@ -211,7 +211,7 @@
                     <button class="btn btn-primary" type="submit"><span data-icon="send"></span>Join</button>
                 </form>
                 <p id="partyStartMsg" class="feedback error" role="status" aria-live="polite"></p>
-                <p class="party-note">Devices connect straight to each other, so they have to be on the same network: the same wifi, or a hotspot from one phone that the others join. Some hotel, school and office wifi blocks this; a hotspot gets round it. PeerJS's free server introduces the devices and sees their IP addresses, never the game.</p>
+                <p class="party-note">Devices connect straight to each other when they can, so the same wifi, or a hotspot from one phone that the others join, works best. When they cannot, the game tries a relay run by Cloudflare, which passes the game along encrypted and sees the devices' IP addresses, never the game. PeerJS's free server introduces the devices and sees their IP addresses too, never the game.</p>
                 <button id="partyBackBtn" class="btn btn-quiet pill" type="button">Back to playing alone</button>
             </section>
 

@@ -70,7 +70,7 @@ the rest of the VPS if the settings matter.
 | `bot.py` | Entry point: config, lock, Telethon, routing, the clock task. |
 | `handlers.py` | Commands, buttons, guesses and the reveal scheduler. |
 | `views.py` | Message builders, as rich message plus buttons. |
-| `reply.py` | Telegram Rich Messages, per `telethon-richmessage-retrofit.md`. |
+| `reply.py` | Telegram Rich Messages, per `docs/telethon-richmessage-retrofit.md`. |
 | `commands.py` | The command list. `python commands.py` prints it for BotFather. |
 | `api.py` | The game API client. |
 | `mapimage.py` | Draws the map hint with Pillow. |

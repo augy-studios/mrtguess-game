@@ -7,7 +7,7 @@ import { initSettings } from "./settings.js";
 import { initParty } from "./party.js";
 import { initReplay } from "./replay.js";
 
-/* Theme modal, per uwuapps-theme.md section 6. */
+/* Theme modal, per docs/uwuapps-theme.md section 6. */
 
 function buildThemeModal() {
   const grid = document.getElementById("swatchGrid");

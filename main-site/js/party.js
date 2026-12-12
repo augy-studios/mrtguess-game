@@ -2,12 +2,19 @@
 // everybody on their own device.
 //
 // One device hosts: party-host.js runs the game there. The rest join with
-// its code over a direct link (p2p.js, from STUN-p2p-spec.md). Both kinds of
-// device draw the same snapshot with the code below; the host draws its own,
-// and guests draw what the host sends them twenty times a second. Nothing a
-// guest does shows as done until a snapshot says so.
+// its code over a direct link (p2p.js, from docs/STUN-p2p-spec.md). Both kinds
+// of device draw the same snapshot with the code below; the host draws its
+// own, and guests draw what the host sends them twenty times a second.
+// Nothing a guest does shows as done until a snapshot says so.
+//
+// A guest whose direct link cannot open tries once more through a Cloudflare
+// TURN relay (docs/CFTURN-p2p-spec.md). If the relay is unavailable, it reads
+// exactly as the STUN-only build did.
 
-import { Guest, normaliseCode, isValidCode, CODE_LENGTH } from "./p2p.js";
+import {
+  Guest, normaliseCode, isValidCode, isRelayed, CODE_LENGTH,
+  getRelayIceServers, RELAY_TIMEOUT_MS,
+} from "./p2p.js";
 import { HOST_PID, LENGTHS, MAX_PLAYERS, PARTY_TURNS, PartyHost, cleanSeatName, savedRoom } from "./party-host.js";
 import { DIFFICULTIES, HINT_LABELS, TURN_LIMITS, describeTurn, difficultyOf, lengthMultiplier } from "./rules.js";
 import { loadStations } from "./stations.js";
@@ -24,6 +31,12 @@ const PID_KEY = "mrtguessr.party.pid";
 const LAST_CODE_KEY = "mrtguessr.party.lastCode";
 // In session storage: this tab was in a game as a guest, so a reload rejoins.
 const GUEST_KEY = "mrtguessr.party.guest";
+// In session storage: the code that last needed the relay, so a reconnect to
+// it skips the direct attempt that failed before.
+const RELAY_KEY = "mrtguessr.party.relayCode";
+// A direct attempt still connecting after this long warms the relay
+// credentials, in case it fails.
+const PREFETCH_AFTER_MS = 5000;
 // After a dropped link: wait this long, then try again, this many times.
 const RETRY_MS = 2000;
 const RETRIES = 4;
@@ -56,6 +69,11 @@ let role = null; // null, "host" or "guest"
 let room = null; // PartyHost, hosting
 let guest = null; // Guest, joining
 let code = ""; // the code a guest is on
+let mode = "direct"; // this attempt: "direct" (STUN only) or "relay"
+let viaRelay = false; // the open link goes through the relay
+let attemptSeq = 0;
+let prefetch = null;
+let prefetchTimer = null;
 let snap = null;
 let lastHeard = 0;
 let retries = 0;
@@ -199,7 +217,9 @@ function endHosting() {
 
 /* ---- joining ---- */
 
-function join(input) {
+// `forceRelay` skips the direct attempt: for testing the relay, from a join
+// link with `&relay=1`.
+function join(input, { forceRelay = false } = {}) {
   const c = normaliseCode(input);
   if (!isValidCode(c)) {
     startMsg(`A code is ${CODE_LENGTH} characters.`);
@@ -213,46 +233,121 @@ function join(input) {
   resetDrawn();
   local.set(LAST_CODE_KEY, c);
   session.set(GUEST_KEY, c);
-  connect();
+  connect({ forceRelay });
   keepAwake(true);
 }
 
-async function connect() {
+// A fresh link to `code`: direct first, unless this code needed the relay
+// last time in this tab.
+function connect({ forceRelay = false } = {}) {
+  const relayFirst = forceRelay || session.get(RELAY_KEY) === code;
+  return attempt(relayFirst ? "relay" : "direct", { relayFirst });
+}
+
+// One attempt in the given mode. A direct attempt that reports `unreachable`
+// is followed by exactly one relay attempt; a relay attempt's `unreachable`
+// is final.
+async function attempt(nextMode, { relayFirst = false } = {}) {
+  const seq = ++attemptSeq;
+  mode = nextMode;
+  viaRelay = false;
   clearTimeout(retryTimer);
+  clearTimeout(prefetchTimer);
   guest?.close();
+  guest = null;
+
+  let iceServers; // undefined means STUN only
+  if (mode === "relay") {
+    if (!snap) notice("Trying another route to the host.", { icon: "users" });
+    iceServers = await (prefetch || getRelayIceServers());
+    prefetch = null;
+    if (seq !== attemptSeq || role !== "guest") return; // superseded meanwhile
+    if (!iceServers) {
+      // Relay unavailable. Remembered from last time: the direct path may do,
+      // so try it as the STUN-only build would. Otherwise this is final.
+      if (relayFirst) {
+        session.set(RELAY_KEY, null);
+        return attempt("direct");
+      }
+      unreachable();
+      return;
+    }
+  }
+
   const g = new Guest();
   guest = g;
   g.addEventListener("status", ({ detail }) => guest === g && onGuestStatus(detail));
   g.addEventListener("message", ({ detail }) => guest === g && onGuestMessage(detail.message));
-  if (!snap) notice("Connecting to the host.", { icon: "users" });
+  if (!snap && mode === "direct") notice("Connecting to the host.", { icon: "users" });
   try {
-    await g.connect(code, { pid: playerId(), name: savedName() || "Player" });
+    await g.connect(code, { pid: playerId(), name: savedName() || "Player" }, {
+      iceServers,
+      timeoutMs: mode === "relay" ? RELAY_TIMEOUT_MS : undefined,
+    });
   } catch {
     if (guest === g) notice("Could not load pairing. Check your connection.", { retry: true, icon: "offline" });
   }
 }
 
+function unreachable() {
+  // Never opened, directly or through the relay: a network that will not
+  // carry it, not the host leaving.
+  snap = null;
+  notice(
+    "Could not reach the host. Try joining the same wifi, or turn on a hotspot on one device " +
+      "and join it from the other. Check the code is still the one on screen.",
+    { retry: true, icon: "offline" }
+  );
+}
+
 function onGuestStatus({ status, message, type }) {
   switch (status) {
     case "connecting":
-      if (!snap) notice(retries ? "Reconnecting to the host." : "Connecting to the host.", { icon: "users" });
+      if (mode === "direct") {
+        // Warm the relay credentials while a slow direct attempt still runs.
+        clearTimeout(prefetchTimer);
+        const g = guest;
+        prefetchTimer = setTimeout(() => {
+          if (mode === "direct" && guest === g && g?.status === "connecting") prefetch = getRelayIceServers();
+        }, PREFETCH_AFTER_MS);
+      }
+      if (!snap) {
+        if (mode === "relay") notice("Trying another route to the host.", { icon: "users" });
+        else notice(retries ? "Reconnecting to the host." : "Connecting to the host.", { icon: "users" });
+      }
       break;
-    case "connected":
+    case "connected": {
+      clearTimeout(prefetchTimer);
+      session.set(RELAY_KEY, mode === "relay" ? code : null);
       retries = 0;
       lastHeard = performance.now();
       if (!snap) notice("Connected. Waiting for the host.", { icon: "users" });
+      // The relay attempt keeps the STUN servers, so a direct pair can still
+      // win; the badge says what was picked.
+      const g = guest;
+      if (mode === "relay") {
+        isRelayed(g?.link)
+          .then((relayed) => {
+            if (guest !== g) return;
+            viaRelay = relayed;
+            drawBar();
+          })
+          .catch(() => {});
+      }
       break;
+    }
     case "dropped":
+      viaRelay = false;
       lostHost();
       break;
     case "unreachable":
-      // Never opened: a network that will not carry it, not the host leaving.
-      snap = null;
-      notice(
-        "Could not reach the host. Both devices have to be on the same network: join the same wifi, " +
-          "or turn on a hotspot on one and join it from the other. Check the code is still the one on screen.",
-        { retry: true, icon: "offline" }
-      );
+      // The direct path failed: one retry through the relay, never more.
+      // The notice stays on "connecting", with no flash of this one between.
+      if (mode === "direct") {
+        attempt("relay");
+        return;
+      }
+      unreachable();
       break;
     case "error":
       // While reconnecting, "nobody on that code" is usually the host
@@ -304,9 +399,12 @@ function onGuestMessage(message) {
 // The game is over for this device, not just the link.
 function endGuest(text) {
   clearTimeout(retryTimer);
+  clearTimeout(prefetchTimer);
+  attemptSeq += 1;
   guest?.close();
   guest = null;
   session.set(GUEST_KEY, null);
+  session.set(RELAY_KEY, null);
   local.set(LAST_CODE_KEY, null);
   role = null;
   snap = null;
@@ -318,9 +416,12 @@ function endGuest(text) {
 
 function leave() {
   clearTimeout(retryTimer);
+  clearTimeout(prefetchTimer);
+  attemptSeq += 1;
   guest?.leave();
   guest = null;
   session.set(GUEST_KEY, null);
+  session.set(RELAY_KEY, null);
   local.set(LAST_CODE_KEY, null);
   $("joinCode").value = "";
   toStart();
@@ -394,7 +495,9 @@ function drawBar() {
   } else {
     const stale = performance.now() - lastHeard > STALE_MS;
     tone = stale ? "warn" : "ok";
-    text = stale ? "The connection to the host looks slow." : `Room ${code}, ${here} of ${MAX_PLAYERS} players`;
+    text = stale
+      ? "The connection to the host looks slow."
+      : `Room ${code}, ${here} of ${MAX_PLAYERS} players${viaRelay ? ", via relay" : ""}`;
   }
   $("partyDot").className = `status-dot ${tone}`;
   $("partyBarText").textContent = text;
@@ -921,7 +1024,9 @@ export function initParty() {
     return true;
   }
 
-  const fromLink = location.pathname === "/join" ? normaliseCode(new URLSearchParams(location.search).get("id")) : "";
+  const params = location.pathname === "/join" ? new URLSearchParams(location.search) : null;
+  const fromLink = params ? normaliseCode(params.get("id")) : "";
+  const forceRelay = params?.get("relay") === "1";
   const rejoin = normaliseCode(session.get(GUEST_KEY));
   if (fromLink || isValidCode(rejoin)) {
     const c = fromLink || rejoin;
@@ -931,7 +1036,7 @@ export function initParty() {
     showView("party");
     toStart();
     $("joinCode").value = c;
-    if (isValidCode(c) && savedName()) join(c);
+    if (isValidCode(c) && savedName()) join(c, { forceRelay });
     else {
       startMsg(isValidCode(c) ? "Enter your name, then Join." : "");
       $("partyName").focus();

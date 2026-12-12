@@ -1,4 +1,4 @@
-"""Telegram Rich Messages, per telethon-richmessage-retrofit.md.
+"""Telegram Rich Messages, per docs/telethon-richmessage-retrofit.md.
 
 A structured reply is {"markdown": ..., "fallback": ...}. `markdown` is
 Telegram's Rich Markdown; `fallback` is plain text saying the same thing, sent

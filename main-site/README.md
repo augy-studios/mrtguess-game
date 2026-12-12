@@ -55,9 +55,13 @@ per doubling, a little under 1 below 5).
 
 The host's device runs the game (`js/party-host.js`) with the rules in
 `js/rules.js`, and the devices talk directly over WebRTC, set up through
-PeerJS's public broker with STUN only, as `STUN-p2p-spec.md` at the repo root
-describes. So they have to be on the same network, or one on a hotspot from
-the other; guest wifi that isolates clients will not work. The host has the
+PeerJS's public broker, as `docs/STUN-p2p-spec.md` describes. A guest tries
+STUN only first; if that cannot open in 15 seconds, it fetches short-lived
+Cloudflare TURN credentials from `/api/turn` and tries once more through the
+relay (`docs/CFTURN-p2p-spec.md`), showing "via relay" in the bar when it
+gets one. The host stays STUN only. If the relay is off or unreachable, it
+behaves as before: the devices have to be on the same network, or one on a
+hotspot from the other. The host has the
 answers in memory, so party scores never go on the leaderboard. A guest that
 reloads or drops rejoins its seat by itself; a host that reloads carries on
 with the same game and code, from session storage.
@@ -79,11 +83,33 @@ page, in `vercel.json` and in the worker.
 
 **Privacy:** in a party game each device learns the others' public IP
 addresses, as any peer-to-peer connection does, and PeerJS's broker sees peer
-ids and IP addresses, never the game. The privacy policy should say so.
+ids and IP addresses, never the game. When the relay is used, Cloudflare
+carries the encrypted traffic and sees both devices' IP addresses and how much
+passes, never the content; a relayed guest's host sees a Cloudflare address
+instead of the guest's own. The privacy policy should say so.
+
+**Relay (TURN):** `api/turn.js` answers only pages on this same site (custom
+domain, `.vercel.app`, previews, `vercel dev`), by POST, and never caches.
+Cloudflare bills data it sends past 1,000 GB a month at $0.05 per GB; about
+80 MB per relayed guest-hour. Watch usage under Realtime in the Cloudflare
+dashboard.
+
+- **Rate limit, the cost guard.** Vercel project, Firewall, Configure, New
+  rule: if Request Path equals `/api/turn`, then Rate Limit keyed by IP,
+  30 requests per 60 seconds, action Deny (429).
+- **Emergency stop.** Fastest: delete or regenerate the TURN key under
+  Realtime, TURN Server in Cloudflare; the endpoint fails at once and games
+  fall back to STUN only. Re-enable with a new key in `CF_TURN_KEY_ID` and
+  `CF_TURN_API_TOKEN`, then redeploy. Slower: set `TURN_DISABLED=1` and
+  redeploy; remove it and redeploy to turn the relay back on. Credentials
+  already handed out last until their 4 hour TTL unless the key is deleted.
+- **Testing.** A join link with `&relay=1` (`/join?id=CODE&relay=1`) skips
+  the direct attempt. `chrome://webrtc-internals` or `about:webrtc` shows
+  which pair was picked.
 
 **Updates:** a new service worker installs and waits. The update bar at the
 top of the page offers Reload or Not now, and nothing reloads until the reader
-asks. See `update-bar-spec.md` at the repo root.
+asks. See `docs/update-bar-spec.md`.
 
 Bump `VERSION` in `sw.js` on every change to anything in this directory.
 
@@ -97,5 +123,9 @@ deployments, since anything in this directory would otherwise be served.
 | `SUPABASE_URL` | The shared uwuapps project. Already set. |
 | `SUPABASE_SERVICE_KEY` | Service role key. Server side only, never sent to a browser. Already set. |
 | `BOT_API_TOKEN` | The bots' bearer token. New for this app. |
+| `CF_TURN_KEY_ID` | Cloudflare TURN key ID, for `/api/turn`. Already set. Without it the relay is off and games stay STUN only. |
+| `CF_TURN_API_TOKEN` | That key's API token. Server side only. Already set. |
+| `TURN_ALLOWED_ORIGINS` | Optional. Extra origins allowed to use `/api/turn`, comma separated, exact, no trailing slash. Only for another project sharing this endpoint. |
+| `TURN_DISABLED` | Optional off switch for the relay. Any value; takes effect on the next deploy. |
 
 `LTA_ACCOUNT_KEY` exists on the project and is not used here.

@@ -27,14 +27,16 @@ process. The bots never hold a Supabase key; they call the API.
 README.md
 migrations/      SQL to run in the Supabase SQL editor
 scripts/         seed script and pre-deploy checks
+docs/            the specs
 main-site/       the site Vercel deploys, including api/
 telegram-bot/    Telethon bot
 discord-bot/     discord.py bot
 ```
 
-The `uwuapps-*.md`, `update-bar-spec.md`, `telethon-richmessage-retrofit.md`,
-`STUN-p2p-spec.md` and `01-station-guess.md` files at the root are the specs
-this is built to.
+The specs this is built to are in `docs/`: `01-station-guess.md`, the
+`uwuapps-*.md` theme specs, `update-bar-spec.md`,
+`telethon-richmessage-retrofit.md`, `STUN-p2p-spec.md` and its relay
+retrofit, `CFTURN-p2p-spec.md`.
 
 ## First setup
 
@@ -44,9 +46,12 @@ this is built to.
 2. On the Vercel project, add `BOT_API_TOKEN`: a long random string, for
    example from `openssl rand -hex 32`. `SUPABASE_URL` and
    `SUPABASE_SERVICE_KEY` are already there.
-3. Deploy `main-site`.
-4. Set up the Telegram bot: `telegram-bot/setup.md`.
-5. Set up the Discord bot: `discord-bot/setup.md`.
+3. For the party relay, `CF_TURN_KEY_ID` and `CF_TURN_API_TOKEN` are already
+   set. Add the Vercel Firewall rate limit on `/api/turn` described under
+   *Relay (TURN)* in `main-site/README.md`.
+4. Deploy `main-site`.
+5. Set up the Telegram bot: `telegram-bot/setup.md`.
+6. Set up the Discord bot: `discord-bot/setup.md`.
 
 ## Before every deploy
 
@@ -62,7 +67,7 @@ node scripts/check-theme.mjs
 
 ## Build status
 
-Following the build order in `01-station-guess.md`:
+Following the build order in `docs/01-station-guess.md`:
 
 - [x] 0. Theme and the head template (`main-site/index.html`)
 - [x] 1. Schema (`migrations/`) and seed (`scripts/seed_supabase.py`)

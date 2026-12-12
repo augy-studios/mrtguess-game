@@ -8,7 +8,8 @@
 //
 //   navigation              the shell this worker owns, network if absent;
 //                           /join and /r/<id> are the game page too
-//   /api/                   not intercepted: rounds need the network
+//   /api/                   not intercepted: rounds need the network, and
+//                           /api/turn hands out relay credentials
 //   same origin assets      cache first
 //   Google Fonts            cache first, in a cache that outlives versions
 //   other cross origin      not intercepted (analytics, ads)
@@ -32,7 +33,7 @@
 // 4. Nothing under /api/ is ever cached. A cached round or leaderboard is a
 //    wrong answer, not a stale one.
 
-const VERSION = "mrtguessr-v9";
+const VERSION = "mrtguessr-v10";
 
 const SHELL = `mrtguessr-shell-${VERSION}`;
 
@@ -191,7 +192,7 @@ async function navigation(request, url) {
   const shell = await caches.open(SHELL);
 
   // A join link and a short replay link open the game page, which reads its
-  // own address. PeerJS itself is left to the network (STUN-p2p-spec.md):
+  // own address. PeerJS itself is left to the network (docs/STUN-p2p-spec.md):
   // it is cross origin, so this worker never sees it.
   const page = url.pathname === "/join" || /^\/r\/[A-Za-z0-9]{8}\/?$/.test(url.pathname) ? "/" : url.pathname;
   const own = await shell.match(page);
