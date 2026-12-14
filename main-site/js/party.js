@@ -17,7 +17,7 @@ import {
 } from "./p2p.js";
 import { MatchSearch, formatWait } from "./matchmaking.js";
 import { clientKey } from "./api.js";
-import { HOST_PID, LENGTHS, MAX_PLAYERS, PARTY_STATIONS_DEFAULT, PARTY_TURNS, PartyHost, cleanSeatName, savedRoom } from "./party-host.js";
+import { HOST_PID, LENGTHS, MAX_PLAYERS, PARTY_STATIONS_DEFAULT, PARTY_TURNS, PartyHost, cleanSeatName, forgetRoom, savedRoom } from "./party-host.js";
 import { DEFAULT_DIFFICULTY, PARTY_TURN_DEFAULT, DIFFICULTIES, HINT_LABELS, TURN_LIMITS, describeTurn, difficultyOf, lengthMultiplier } from "./rules.js";
 import { loadStations } from "./stations.js";
 import { qrToSvg } from "./qr.js";
@@ -26,6 +26,7 @@ import { clearStation, showStation } from "./map.js";
 import { applyMapStyle, getSettings } from "./settings.js";
 import { openReplay, partyReplayLink, shareLink } from "./replay.js";
 import { currentView, escapeHtml, hydrateIcons, showView } from "./ui.js";
+import { MATCH_TTL_MS, ONLINE_KEY, matchRecord, readMatch } from "./match-resume.js";
 import { chatIncoming, chatLive, chatPlayers, chatSlow, chatSystem, initChat } from "./chat.js";
 
 const PANELS = ["partyStart", "partySearch", "partyMatched", "partyNotice", "partyLobby", "partyReady", "partyPlay", "partyResult", "partyFinal"];
@@ -124,6 +125,46 @@ function showPanel(id) {
     const el = $(p);
     const on = p === id;
     if (el.classList.contains("hidden") === on) el.classList.toggle("hidden", !on);
+  }
+}
+
+// A match that is still being played stays fresh for a reload.
+let touchedAt = 0;
+function touchMatch() {
+  if (!matchCtx || !role || Date.now() - touchedAt < 30_000) return;
+  touchedAt = Date.now();
+  const m = readMatch(session.get(ONLINE_KEY))?.fresh;
+  if (m) session.set(ONLINE_KEY, JSON.stringify({ ...m, t: touchedAt }));
+}
+
+// The tab was reloaded in an online match. The host reopens the same code as
+// an ordinary party; a guest rejoins it. No new search.
+function resumeMatch(m) {
+  matchCtx = {
+    role: m.role,
+    size: m.size,
+    code: m.code,
+    until: Date.now() + MATCH_JOIN_MS,
+    seen: true,
+    resumed: true,
+    hostFailed: false,
+    holdUntil: 0,
+    holdTimer: null,
+    autoTimer: null,
+    startedAt: Date.now(),
+  };
+  touchedAt = 0;
+  showView("party");
+  $("partyBar").classList.add("hidden");
+  keepAwake(true);
+  if (m.role === "guest") {
+    code = m.code;
+    role = "guest";
+    retries = 0;
+    resetDrawn();
+    session.set(GUEST_KEY, m.code);
+    notice("Rejoining your online match.", { icon: "users" });
+    connect();
   }
 }
 
@@ -269,6 +310,7 @@ function stopSearch() {
 
 function clearMatch() {
   stopSearch();
+  session.set(ONLINE_KEY, null);
   if (!matchCtx) return;
   clearTimeout(matchCtx.holdTimer);
   clearInterval(matchCtx.autoTimer);
@@ -328,6 +370,7 @@ function onMatched(m) {
     holdTimer: null,
     autoTimer: null,
   };
+  session.set(ONLINE_KEY, JSON.stringify(matchRecord({ ...m, players: m.players.slice(0, 8) })));
   $("matchOptions").textContent =
     Object.values(m.settings).length > 0 ? `Host's game: ${Object.values(m.settings).join(", ")}` : "";
   const players = m.players.length ? m.players : [{ name: "", host: true }];
@@ -378,6 +421,7 @@ async function hostMatch(m) {
         clearInterval(ctx.autoTimer);
         ctx.autoTimer = null;
         ctx.hostFailed = true;
+        session.set(ONLINE_KEY, null);
         room?.close();
         room = null;
         role = null;
@@ -546,6 +590,7 @@ async function attempt(nextMode, { relayFirst = false } = {}) {
 }
 
 function unreachable() {
+  if (matchCtx?.resumed) clearMatch();
   // Never opened, directly or through the relay: a network that will not
   // carry it, not the host leaving.
   snap = null;
@@ -621,6 +666,7 @@ function onGuestStatus({ status, message, type }) {
         return;
       }
       snap = null;
+      if (matchCtx?.resumed) clearMatch();
       notice(message || "The connection failed.", { retry: true, icon: "offline" });
       break;
     default:
@@ -746,6 +792,7 @@ function draw(s) {
   }
   drawBar();
   syncChat(s);
+  touchMatch();
   switch (s.phase) {
     case "lobby":
       drawLobby(s);
@@ -879,7 +926,9 @@ function drawLobby(s) {
   $("startNote").textContent = isHost
     ? matchCtx?.autoTimer
       ? autoNote()
-      : ready
+      : matchCtx?.resumed && matchCtx.role === "host"
+        ? `Reopened your online match: players can rejoin with code ${s.code ?? ""}.`
+        : ready
         ? ""
         : "Waiting for at least one more player."
     : "Waiting for the host to start.";
@@ -1347,14 +1396,43 @@ export function initParty() {
   applyMapStyle();
   $("partyName").value = savedName();
 
-  const saved = savedRoom();
-  if (saved) {
+  // An online match this tab was in, if it is recent enough.
+  const found = readMatch(session.get(ONLINE_KEY));
+  const om = found?.fresh ?? null;
+  if (found?.stale) {
+    session.set(ONLINE_KEY, null);
+    // What the old match left for a reload to pick up.
+    if (normaliseCode(session.get(GUEST_KEY)) === found.stale.code) session.set(GUEST_KEY, null);
+    if (savedRoom()?.room?.online) forgetRoom();
+  }
+  let saved = savedRoom();
+  // An online room with no fresh match record is an old one.
+  if (saved?.room?.online && !om) {
+    forgetRoom();
+    saved = null;
+  }
+
+  if (saved || om?.role === "host") {
     // This tab was hosting: carry on, on the same code.
+    const online = saved ? Boolean(saved.room.online) : true;
     showView("party");
-    notice("Reopening your room.", { icon: "users" });
+    notice(online ? "Reopening your online match." : "Reopening your room.", { icon: "users" });
     loadStations()
-      .then((stations) => beginHosting(new PartyHost({ stations, name: savedName(), saved })))
+      .then((stations) => {
+        beginHosting(
+          saved
+            ? new PartyHost({ stations, name: savedName(), saved })
+            : new PartyHost({ stations, name: matchSeatName(), code: om.code, online: true })
+        );
+        if (online && om) resumeMatch({ ...om, role: "host" });
+      })
       .catch(() => toStart("Could not reopen the room. Host a new one."));
+    return true;
+  }
+
+  if (om?.role === "guest" && normaliseCode(session.get(GUEST_KEY)) === om.code && !new URLSearchParams(location.search).get("id")) {
+    // Back into the online match this tab was playing.
+    resumeMatch(om);
     return true;
   }
 

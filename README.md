@@ -57,6 +57,10 @@ shared by every uwugames app, and this app is `mrtguess` in it. A search polls
   apply and are shown to the others on "Match found". The host starts the
   game when the match is full, or after 30 seconds with two or more players.
   Online matches are party games, so they stay off the leaderboard.
+- **Reload:** the tab remembers its match in session storage for 15 minutes
+  (`js/match-resume.js`). After a reload the host reopens the same code as an
+  ordinary party, settings and room kept, and starts it by hand; guests rejoin
+  the same code, retrying while the host comes back. Nothing searches again.
 - **Names** are the one last used on the leaderboard, else "Player".
 - **Migrations:** `008_uwugames_matchmaking.sql` (the shared queue, the same
   file in every uwugames repo) and `009_mrtguessr_match_skill.sql`. Without

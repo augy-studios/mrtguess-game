@@ -52,6 +52,10 @@ const TICK_MS = 50;
 // pings every second, so this is several missed pings, not one slow one.
 const SILENT_MS = 5000;
 const SAVE_EVERY_MS = 500;
+// An online match reopened after a reload waits for the broker to let go of
+// its code: this many tries, this far apart.
+const TAKEN_TRIES = 10;
+const TAKEN_RETRY_MS = 2000;
 
 const CODE_KEY = "mrtguessr.party.hostCode";
 const ROOM_KEY = "mrtguessr.party.room";
@@ -75,6 +79,10 @@ const storage = (kind) => ({
 });
 const local = storage("localStorage");
 const session = storage("sessionStorage");
+
+export function forgetRoom() {
+  session.set(ROOM_KEY, null);
+}
 
 export function savedRoom() {
   try {
@@ -166,11 +174,20 @@ export class PartyHost extends EventTarget {
       if (this.net !== net) return;
       // Something else holds the code: another tab, or the broker still
       // releasing it after a reload. A fresh code, once.
-      if (detail.taken && !this.retriedTaken) {
+      if (detail.taken && this.online) {
+        // An online match keeps its code, which its players are rejoining:
+        // the broker is likely still releasing it after a reload.
+        this.takenTries = (this.takenTries ?? 0) + 1;
+        if (this.takenTries <= TAKEN_TRIES) {
+          setTimeout(() => this.net === net && this.startNet(code), TAKEN_RETRY_MS);
+          return;
+        }
+      } else if (detail.taken && !this.retriedTaken) {
         this.retriedTaken = true;
         this.startNet(generateCode());
         return;
       }
+      if (detail.status === "waiting" || detail.status === "connected") this.takenTries = 0;
       if (detail.status === "waiting" || detail.status === "connected") this.retriedTaken = false;
       this.setNetStatus(detail);
     });
