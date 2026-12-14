@@ -503,6 +503,7 @@ body {
 .modal .guess { max-width: none; }
 .clear-name { align-self: flex-start; }
 .mode-toggle.thirds { grid-template-columns: repeat(3, 1fr); }
+.mode-toggle.sevenths { grid-template-columns: repeat(7, 1fr); }
 
 .setting-toggle {
   display: flex;

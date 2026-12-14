@@ -33,7 +33,7 @@
 // 4. Nothing under /api/ is ever cached. A cached round or leaderboard is a
 //    wrong answer, not a stale one.
 
-const VERSION = "mrtguessr-v10";
+const VERSION = "mrtguessr-v11";
 
 const SHELL = `mrtguessr-shell-${VERSION}`;
 
@@ -70,6 +70,7 @@ const PRECACHE = [
   "/js/round-view.js",
   "/js/stations.js",
   "/js/p2p.js",
+  "/js/matchmaking.js",
   "/js/qr.js",
   "/js/party.js",
   "/js/party-host.js",

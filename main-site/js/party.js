@@ -13,10 +13,12 @@
 
 import {
   Guest, normaliseCode, isValidCode, isRelayed, CODE_LENGTH,
-  getRelayIceServers, RELAY_TIMEOUT_MS,
+  getRelayIceServers, RELAY_TIMEOUT_MS, generateCode,
 } from "./p2p.js";
-import { HOST_PID, LENGTHS, MAX_PLAYERS, PARTY_TURNS, PartyHost, cleanSeatName, savedRoom } from "./party-host.js";
-import { DIFFICULTIES, HINT_LABELS, TURN_LIMITS, describeTurn, difficultyOf, lengthMultiplier } from "./rules.js";
+import { MatchSearch, formatWait } from "./matchmaking.js";
+import { clientKey } from "./api.js";
+import { HOST_PID, LENGTHS, MAX_PLAYERS, PARTY_STATIONS_DEFAULT, PARTY_TURNS, PartyHost, cleanSeatName, savedRoom } from "./party-host.js";
+import { DEFAULT_DIFFICULTY, PARTY_TURN_DEFAULT, DIFFICULTIES, HINT_LABELS, TURN_LIMITS, describeTurn, difficultyOf, lengthMultiplier } from "./rules.js";
 import { loadStations } from "./stations.js";
 import { qrToSvg } from "./qr.js";
 import { altNames, breakdown, clock, codeChips, hintRows, laterHintRows, maskMarkup, stationCount } from "./round-view.js";
@@ -25,15 +27,24 @@ import { applyMapStyle, getSettings } from "./settings.js";
 import { openReplay, partyReplayLink, shareLink } from "./replay.js";
 import { currentView, escapeHtml, hydrateIcons, showView } from "./ui.js";
 
-const PANELS = ["partyStart", "partyNotice", "partyLobby", "partyReady", "partyPlay", "partyResult", "partyFinal"];
+const PANELS = ["partyStart", "partySearch", "partyMatched", "partyNotice", "partyLobby", "partyReady", "partyPlay", "partyResult", "partyFinal"];
 const NAME_KEY = "mrtguessr.party.name";
 const PID_KEY = "mrtguessr.party.pid";
+const SIZE_KEY = "mrtguessr.match.size";
 const LAST_CODE_KEY = "mrtguessr.party.lastCode";
 // In session storage: this tab was in a game as a guest, so a reload rejoins.
 const GUEST_KEY = "mrtguessr.party.guest";
 // In session storage: the code that last needed the relay, so a reconnect to
 // it skips the direct attempt that failed before.
 const RELAY_KEY = "mrtguessr.party.relayCode";
+// Online matches. A host starts the game when the match is full, or after
+// this long with two or more players; a guest keeps trying a host that has
+// not registered yet for this long, once every RETRY_UNAVAILABLE_MS.
+const MATCH_WAIT_MS = 30_000;
+const MATCH_JOIN_MS = 20_000;
+const RETRY_UNAVAILABLE_MS = 2000;
+const MATCH_HOLD_MS = 2000;
+const MATCH_MAX = MAX_PLAYERS;
 // A direct attempt still connecting after this long warms the relay
 // credentials, in case it fails.
 const PREFETCH_AFTER_MS = 5000;
@@ -79,6 +90,11 @@ let lastHeard = 0;
 let retries = 0;
 let retryTimer = null;
 let customLength = false;
+let search = null; // MatchSearch, while looking for a match
+let searchTimer = null;
+// The online match this tab is in: { role, size, code, until, seen, hostFailed, holdUntil, holdTimer, autoTimer, startedAt }
+let matchCtx = null;
+let matchSize = 4;
 let shownMask = "";
 let wakeLock = null;
 const drawn = {};
@@ -163,6 +179,7 @@ function enterParty() {
 }
 
 function toStart(message = "") {
+  clearMatch();
   role = null;
   snap = null;
   resetDrawn();
@@ -177,8 +194,206 @@ function toStart(message = "") {
 
 function backToSolo() {
   if (role) return;
+  stopSearch();
   if (location.pathname === "/join") history.replaceState(null, "", "/");
   showView("solo");
+}
+
+/* ---- online matches ---- */
+
+// The name last used on the leaderboard, else none (the server shows "Player").
+function leaderboardName() {
+  return cleanSeatName(getSettings().name ?? "");
+}
+
+function matchSeatName() {
+  return leaderboardName() || "Player";
+}
+
+function matchStatus(text) {
+  $("matchStatus").textContent = text;
+}
+
+// What this player would host with, as short display strings.
+function hostOptions() {
+  return {
+    stations: stationCount(PARTY_STATIONS_DEFAULT),
+    difficulty: difficultyOf(DEFAULT_DIFFICULTY).label,
+    turn: `${describeTurn(PARTY_TURN_DEFAULT)} each`,
+  };
+}
+
+function stopSearch() {
+  clearInterval(searchTimer);
+  searchTimer = null;
+  const s = search;
+  search = null;
+  s?.cancel();
+}
+
+function clearMatch() {
+  stopSearch();
+  if (!matchCtx) return;
+  clearTimeout(matchCtx.holdTimer);
+  clearInterval(matchCtx.autoTimer);
+  matchCtx = null;
+}
+
+function startSearch(size = matchSize) {
+  clearMatch();
+  startMsg("");
+  matchSize = size;
+  local.set(SIZE_KEY, String(size));
+  const s = new MatchSearch({
+    clientKey: clientKey(),
+    size,
+    code: generateCode(),
+    name: leaderboardName(),
+    settings: hostOptions(),
+  });
+  search = s;
+  const began = performance.now();
+  $("searchClock").textContent = formatWait(0);
+  $("searchNote").textContent = "Looking for other players.";
+  showPanel("partySearch");
+  searchTimer = setInterval(() => {
+    if (search === s) $("searchClock").textContent = formatWait(performance.now() - began);
+  }, 500);
+  s.addEventListener("status", ({ detail }) => {
+    if (search !== s) return;
+    $("searchClock").textContent = formatWait(detail.waitedMs);
+    $("searchNote").textContent =
+      detail.searching > 0
+        ? `${detail.searching} other${detail.searching === 1 ? " is" : "s are"} searching.`
+        : "Looking for other players.";
+  });
+  s.addEventListener("matched", ({ detail }) => {
+    if (search !== s) return;
+    stopSearch();
+    onMatched(detail);
+  });
+  s.addEventListener("error", ({ detail }) => {
+    if (search !== s) return;
+    stopSearch();
+    toStart(detail.message);
+  });
+  s.start();
+}
+
+function onMatched(m) {
+  matchCtx = {
+    role: m.role,
+    size: m.size,
+    code: m.code,
+    until: Date.now() + MATCH_JOIN_MS,
+    seen: false,
+    hostFailed: false,
+    holdUntil: Date.now() + MATCH_HOLD_MS,
+    holdTimer: null,
+    autoTimer: null,
+  };
+  $("matchOptions").textContent =
+    Object.values(m.settings).length > 0 ? `Host's game: ${Object.values(m.settings).join(", ")}` : "";
+  const players = m.players.length ? m.players : [{ name: "", host: true }];
+  $("matchPlayers").innerHTML = [...players]
+    .sort((a, b) => Number(b.host) - Number(a.host))
+    .map(
+      (p) =>
+        `<li><span class="player-name">${escapeHtml(p.name || "Player")}</span>${p.host ? '<span class="tag">Host</span>' : ""}</li>`
+    )
+    .join("");
+  matchStatus(m.role === "host" ? "Opening the room." : "Connecting to the host.");
+  showPanel("partyMatched");
+  $("partyBar").classList.add("hidden");
+  keepAwake(true);
+  if (m.role === "host") hostMatch(m);
+  else joinMatch(m);
+}
+
+function joinMatch(m) {
+  code = m.code;
+  role = "guest";
+  retries = 0;
+  resetDrawn();
+  session.set(GUEST_KEY, m.code);
+  connect();
+}
+
+async function hostMatch(m) {
+  const ctx = matchCtx;
+  try {
+    const stations = await loadStations();
+    if (matchCtx !== ctx) return;
+    const r = new PartyHost({ stations, name: matchSeatName(), code: m.code, online: true });
+    beginHosting(r);
+    ctx.startedAt = Date.now();
+    ctx.autoTimer = setInterval(() => {
+      if (matchCtx !== ctx || room !== r) return clearInterval(ctx.autoTimer);
+      const here = r.present().size;
+      const waited = Date.now() - ctx.startedAt;
+      if (r.room.phase !== "lobby") {
+        clearInterval(ctx.autoTimer);
+        ctx.autoTimer = null;
+      } else if (here >= m.size || (waited >= MATCH_WAIT_MS && here >= 2)) {
+        clearInterval(ctx.autoTimer);
+        ctx.autoTimer = null;
+        r.start();
+      } else if (waited >= MATCH_WAIT_MS) {
+        clearInterval(ctx.autoTimer);
+        ctx.autoTimer = null;
+        ctx.hostFailed = true;
+        room?.close();
+        room = null;
+        role = null;
+        snap = null;
+        resetDrawn();
+        keepAwake(false);
+        notice("Nobody joined the match in time.", { retry: true, icon: "offline" });
+      } else if (snap?.phase === "lobby") {
+        $("startNote").textContent = autoNote();
+      }
+    }, 500);
+  } catch {
+    if (matchCtx !== ctx) return;
+    ctx.hostFailed = true;
+    notice("Could not load the station list. Try again.", { retry: true, icon: "offline" });
+  }
+}
+
+function autoNote() {
+  const left = Math.max(0, Math.ceil((MATCH_WAIT_MS - (Date.now() - (matchCtx?.startedAt ?? Date.now()))) / 1000));
+  return `Starts when ${matchCtx?.size ?? 2} players are here, or in ${left} s with two or more.`;
+}
+
+function searchAgain() {
+  const size = matchCtx?.size ?? matchSize;
+  if (role === "guest") {
+    clearTimeout(retryTimer);
+    attemptSeq += 1;
+    guest?.close();
+    guest = null;
+    session.set(GUEST_KEY, null);
+    session.set(RELAY_KEY, null);
+  }
+  role = null;
+  snap = null;
+  resetDrawn();
+  startSearch(size);
+}
+
+function fillMatchSizes() {
+  const sizes = Array.from({ length: MATCH_MAX - 1 }, (_, i) => i + 2);
+  const saved = Number(local.get(SIZE_KEY));
+  if (sizes.includes(saved)) matchSize = saved;
+  matchSize = Math.min(matchSize, MATCH_MAX);
+  $("matchBlock").classList.toggle("size-fixed", MATCH_MAX <= 2);
+  $("matchSize").classList.toggle("hidden", MATCH_MAX <= 2);
+  $("matchSizeLabel").classList.toggle("hidden", MATCH_MAX <= 2);
+  $("matchSize").className = `mode-toggle ${sizes.length === 7 ? "sevenths " : ""}${MATCH_MAX <= 2 ? "hidden" : ""}`.trim();
+  $("matchSize").innerHTML = sizes
+    .map((n) => `<button class="mode-btn" type="button" data-size="${n}" aria-pressed="${n === matchSize}">${n}</button>`)
+    .join("");
+  press("#matchSize [data-size]", (el) => Number(el.dataset.size) === matchSize);
 }
 
 /* ---- hosting ---- */
@@ -186,6 +401,7 @@ function backToSolo() {
 async function host() {
   const name = takeName();
   if (!name) return;
+  clearMatch();
   startMsg("");
   $("hostBtn").disabled = true;
   try {
@@ -210,6 +426,7 @@ function beginHosting(r) {
 }
 
 function endHosting() {
+  clearMatch();
   room?.close();
   room = null;
   toStart();
@@ -226,6 +443,7 @@ function join(input, { forceRelay = false } = {}) {
     return;
   }
   if (!takeName()) return;
+  clearMatch();
   startMsg("");
   code = c;
   role = "guest";
@@ -280,7 +498,7 @@ async function attempt(nextMode, { relayFirst = false } = {}) {
   g.addEventListener("message", ({ detail }) => guest === g && onGuestMessage(detail.message));
   if (!snap && mode === "direct") notice("Connecting to the host.", { icon: "users" });
   try {
-    await g.connect(code, { pid: playerId(), name: savedName() || "Player" }, {
+    await g.connect(code, { pid: playerId(), name: matchCtx ? matchSeatName() : savedName() || "Player" }, {
       iceServers,
       timeoutMs: mode === "relay" ? RELAY_TIMEOUT_MS : undefined,
     });
@@ -350,6 +568,14 @@ function onGuestStatus({ status, message, type }) {
       unreachable();
       break;
     case "error":
+      // An online match: the host may not have registered with the broker
+      // yet. Keep trying for a while before giving up.
+      if (matchCtx?.role === "guest" && !snap && type === "peer-unavailable" && Date.now() < matchCtx.until) {
+        matchStatus("Waiting for the host to be ready.");
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(() => role === "guest" && connect(), RETRY_UNAVAILABLE_MS);
+        return;
+      }
       // While reconnecting, "nobody on that code" is usually the host
       // reloading. Keep trying a few times.
       if (retries > 0 && retries < RETRIES && (type === "peer-unavailable" || !type)) {
@@ -398,6 +624,7 @@ function onGuestMessage(message) {
 
 // The game is over for this device, not just the link.
 function endGuest(text) {
+  clearMatch();
   clearTimeout(retryTimer);
   clearTimeout(prefetchTimer);
   attemptSeq += 1;
@@ -415,6 +642,7 @@ function endGuest(text) {
 }
 
 function leave() {
+  clearMatch();
   clearTimeout(retryTimer);
   clearTimeout(prefetchTimer);
   attemptSeq += 1;
@@ -428,6 +656,13 @@ function leave() {
 }
 
 function notice(text, { retry = false, icon = "users" } = {}) {
+  // Progress while an online match is being set up stays on "Match found".
+  if (matchCtx && !matchCtx.seen && !retry && !matchCtx.hostFailed) {
+    matchStatus(text);
+    return;
+  }
+  const again = retry && matchCtx && (matchCtx.hostFailed || (matchCtx.role === "guest" && !matchCtx.seen));
+  $("partyRetryLabel").textContent = again ? "Search again" : "Reconnect";
   $("partyNoticeIcon").setAttribute("data-icon", icon);
   hydrateIcons($("partyNotice"));
   $("partyNoticeText").textContent = text;
@@ -447,6 +682,20 @@ function input(action, extra = {}) {
 
 function draw(s) {
   snap = s;
+  // "Match found" stays up a moment before the lobby.
+  if (matchCtx && !matchCtx.seen) {
+    const wait = matchCtx.holdUntil - Date.now();
+    if (wait > 0) {
+      if (!matchCtx.holdTimer) {
+        matchCtx.holdTimer = setTimeout(() => {
+          if (matchCtx) matchCtx.holdTimer = null;
+          if (snap && role) draw(snap);
+        }, wait);
+      }
+      return;
+    }
+    matchCtx.seen = true;
+  }
   drawBar();
   switch (s.phase) {
     case "lobby":
@@ -576,10 +825,14 @@ function drawLobby(s) {
   $("startBtn").classList.toggle("hidden", !isHost);
   $("startBtn").disabled = !ready;
   $("newCodeBtn").classList.toggle("hidden", !isHost);
+  $("onlineTag").classList.toggle("hidden", !s.online);
+  $("newCodeBtn").classList.toggle("hidden", !isHost || Boolean(s.online));
   $("startNote").textContent = isHost
-    ? ready
-      ? ""
-      : "Waiting for at least one more player."
+    ? matchCtx?.autoTimer
+      ? autoNote()
+      : ready
+        ? ""
+        : "Waiting for at least one more player."
     : "Waiting for the host to start.";
 }
 
@@ -882,6 +1135,25 @@ function wire() {
   });
   $("partyBackBtn").addEventListener("click", backToSolo);
   $("hostBtn").addEventListener("click", host);
+  $("findBtn").addEventListener("click", () => startSearch());
+  $("matchSize").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-size]");
+    if (!btn) return;
+    matchSize = Number(btn.dataset.size);
+    press("#matchSize [data-size]", (el) => el === btn);
+  });
+  $("searchCancelBtn").addEventListener("click", () => {
+    stopSearch();
+    toStart();
+  });
+  $("matchLeaveBtn").addEventListener("click", () => {
+    if (role === "host") endHosting();
+    else if (role === "guest") leave();
+    else {
+      clearMatch();
+      toStart();
+    }
+  });
   $("joinForm").addEventListener("submit", (e) => {
     e.preventDefault();
     join($("joinCode").value);
@@ -891,6 +1163,7 @@ function wire() {
     if (e.target.value !== c) e.target.value = c;
   });
   $("partyRetryBtn").addEventListener("click", () => {
+    if (matchCtx && $("partyRetryLabel").textContent === "Search again") return searchAgain();
     if (!code) return toStart();
     role = "guest";
     retries = 0;
@@ -992,6 +1265,7 @@ function wire() {
   });
 
   document.addEventListener("mrt:view", (e) => {
+    if (e.detail !== "party") stopSearch();
     $("partyBtn").setAttribute("aria-pressed", String(e.detail === "party"));
   });
 }
@@ -1009,6 +1283,7 @@ function fillChoices() {
 // round: a join link, or a game this tab was already in.
 export function initParty() {
   fillChoices();
+  fillMatchSizes();
   wire();
   applyMapStyle();
   $("partyName").value = savedName();

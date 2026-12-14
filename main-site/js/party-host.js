@@ -41,6 +41,7 @@ import { MAX_PLAYERS, cleanText } from "./replay-format.js";
 export { MAX_PLAYERS };
 export const LENGTHS = [5, 10, 20];
 export const PARTY_TURNS = [30, 60, 120];
+export const PARTY_STATIONS_DEFAULT = 10;
 export const HOST_PID = "host";
 
 const READY_MS = 3000;
@@ -97,13 +98,16 @@ function randomInt(n) {
 
 export class PartyHost extends EventTarget {
   // stations: loadStations()'s result. saved: savedRoom(), to carry on.
-  constructor({ stations, name, saved = null }) {
+  // code and online: an online match, hosted on exactly the code matchmaking
+  // gave. Its code never replaces the personal host code in storage.
+  constructor({ stations, name, saved = null, code = null, online = false }) {
     super();
     this.stations = stations;
-    this.code = saved?.code ?? null;
+    this.code = saved?.code ?? code ?? null;
+    this.online = Boolean(saved?.room?.online ?? online);
     this.room = saved?.room ?? {
       phase: "lobby",
-      settings: { stations: 10, difficulty: DEFAULT_DIFFICULTY, turn: PARTY_TURN_DEFAULT },
+      settings: { stations: PARTY_STATIONS_DEFAULT, difficulty: DEFAULT_DIFFICULTY, turn: PARTY_TURN_DEFAULT },
       seats: [{ pid: HOST_PID, name: cleanSeatName(name) || "Host", host: true, total: 0, solved: 0, left: false }],
       order: [],
       index: -1,
@@ -113,6 +117,7 @@ export class PartyHost extends EventTarget {
       roster: [],
       started_at: null,
       replay_url: null,
+      online: this.online,
     };
     this.net = null;
     this.netStatus = { status: "idle" };
@@ -127,7 +132,7 @@ export class PartyHost extends EventTarget {
   /* ---- the network ---- */
 
   open() {
-    const stored = this.code ?? local.get(CODE_KEY);
+    const stored = this.code ?? (this.online ? null : local.get(CODE_KEY));
     this.startNet(isValidCode(stored) ? stored : generateCode());
   }
 
@@ -145,7 +150,7 @@ export class PartyHost extends EventTarget {
     this.heard.clear();
 
     this.code = code;
-    local.set(CODE_KEY, code);
+    if (!this.online) local.set(CODE_KEY, code);
     this.changed();
 
     const net = new Host({ maxGuests: MAX_PLAYERS - 1 });
@@ -190,7 +195,7 @@ export class PartyHost extends EventTarget {
     // A moment for the goodbyes to go out before the peer goes.
     setTimeout(() => net?.close(), 500);
     session.set(ROOM_KEY, null);
-    local.set(CODE_KEY, null);
+    if (!this.online) local.set(CODE_KEY, null);
   }
 
   onJoin(id, metadata) {
@@ -570,6 +575,7 @@ export class PartyHost extends EventTarget {
       you: pid,
       is_host: pid === HOST_PID,
       code: pid === HOST_PID ? this.code : null,
+      online: Boolean(r.online),
       settings: r.settings,
       max_stations: this.stations.rows.length,
       length_multiplier: lengthMultiplier(r.order.length || r.settings.stations),

@@ -74,6 +74,32 @@ shares replays. A replay plays each station back with every player's letters,
 hints and guesses, at 1x to 8x, and works every score out again from the
 events. Solo replays are checked by the server; party ones say they are not.
 
+## Online matches
+
+**Find a match** on the party screen pairs a player with strangers who are
+also searching, then plays an ordinary party game over the same peer-to-peer
+pairing (STUN, then the Cloudflare relay). The player picks the match size, 2
+to 8, and is matched only with players who picked the same size. The queue is
+shared by every uwugames app, and this app is `mrtguess` in it. A search polls
+`POST /api/match` about every two seconds.
+
+- **Skill first, then anyone.** Skill is this browser's percentile (0 to 1) on
+  the best-score leaderboard, worked out on the server from rounds started and
+  submitted under its own `client_key` (`api/_lib/skill.js`, backed by
+  `mrtguessr_match_skill`). The browser never sends it. A browser with no
+  submitted round is unrated and counts as 0.5. Matching starts within 0.1 of
+  a player's skill and widens until, after 30 seconds, anyone matches.
+- **The longest-waiting player hosts**, with their own code; their options
+  apply and are shown to the others on "Match found". The host starts the
+  game when the match is full, or after 30 seconds with two or more players.
+  Online matches are party games, so they stay off the leaderboard.
+- **Names** are the one last used on the leaderboard, else "Player".
+- **Migrations:** `008_uwugames_matchmaking.sql` (the shared queue, the same
+  file in every uwugames repo) and `009_mrtguessr_match_skill.sql`. Without
+  `009`, matches still work, with everyone unrated.
+- **Rate limit (manual, Vercel Firewall):** `/api/match`, keyed by IP, 120
+  requests per 60 seconds, action Deny.
+
 **Offline:** the page, its scripts, the station and line data, Leaflet and the
 Jua font are precached, so the site loads with no connection. Rounds need the
 network: nothing under `/api/` is ever cached. A party game needs it only to

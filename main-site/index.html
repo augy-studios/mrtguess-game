@@ -202,6 +202,12 @@
                     <input id="partyName" class="field" type="text" placeholder="Name" maxlength="20"
                         autocomplete="nickname" spellcheck="false" enterkeyhint="done">
                 </div>
+                <div id="matchBlock" class="lobby-block">
+                    <p class="block-label" id="matchSizeLabel">Players in the match</p>
+                    <div id="matchSize" class="mode-toggle" role="group" aria-labelledby="matchSizeLabel"></div>
+                    <button id="findBtn" class="btn btn-primary pill" type="button"><span data-icon="users"></span>Find a match</button>
+                </div>
+                <p class="party-or">or play with friends</p>
                 <button id="hostBtn" class="btn btn-primary pill" type="button"><span data-icon="users"></span>Host a game</button>
                 <p class="party-or">or join one</p>
                 <form id="joinForm" class="guess" autocomplete="off">
@@ -219,12 +225,29 @@
                 <span class="card-icon" id="partyNoticeIcon" data-icon="users"></span>
                 <p id="partyNoticeText" role="status" aria-live="polite"></p>
                 <div class="round-actions">
-                    <button id="partyRetryBtn" class="btn btn-primary pill hidden" type="button"><span data-icon="refresh"></span>Reconnect</button>
+                    <button id="partyRetryBtn" class="btn btn-primary pill hidden" type="button"><span data-icon="refresh"></span><span id="partyRetryLabel">Reconnect</span></button>
                     <button id="partyNoticeBack" class="btn btn-quiet pill" type="button">Back</button>
                 </div>
             </section>
 
+            <section id="partySearch" class="panel notice hidden">
+                <span class="card-icon" data-icon="users"></span>
+                <h3 class="panel-title">Searching for players&hellip; <span id="searchClock">0:00</span></h3>
+                <p id="searchNote" role="status" aria-live="polite"></p>
+                <button id="searchCancelBtn" class="btn btn-quiet pill" type="button">Cancel</button>
+            </section>
+
+            <section id="partyMatched" class="panel hidden">
+                <span class="card-icon" data-icon="users"></span>
+                <h3 class="panel-title">Match found</h3>
+                <p id="matchOptions" class="settings-text"></p>
+                <ul id="matchPlayers" class="player-list"></ul>
+                <p id="matchStatus" class="reveal-note" role="status" aria-live="polite"></p>
+                <button id="matchLeaveBtn" class="btn btn-quiet pill" type="button">Leave</button>
+            </section>
+
             <section id="partyLobby" class="panel hidden">
+                <p id="onlineTag" class="block-label hidden"><span class="tag">Online match</span></p>
                 <div id="hostInvite" class="invite hidden">
                     <p class="block-label">Join with this code</p>
                     <button id="partyCode" class="party-code" type="button" aria-label="Copy the code">------</button>

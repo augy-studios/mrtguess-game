@@ -29,6 +29,7 @@ A round is only visible to the key that started it.
 | `GET /api/leaderboard` | `?board=best` (default) or `?board=total` | `board, entries`, cached 30 s |
 | `POST /api/replay/create` | `round_id, client_key, name?` for a solo round, or `replay` for a party game | `id`, for the link `/r/<id>` |
 | `GET /api/replay` | `?id=<id>` | `id, kind, verified, created_at, replay`, cached a day |
+| `POST /api/match` | `client_key`, `size`, `code`, `name?`, `settings?`, `ticket?` (or `action: "cancel"`) | online match queue: `waiting`, `matched` (role, code, players, host's settings) or `expired`. Skill comes from `_lib/skill.js`. |
 | `POST /api/turn` | `{}` | `iceServers, ttl`: Cloudflare TURN credentials for the party relay. Same site only (`403` otherwise), `503` when off or not configured, `502` when Cloudflare refuses. Needs no Supabase and no `client_key`. |
 
 `state`, `giveup` and `name` are additions to the spec's list: clients poll

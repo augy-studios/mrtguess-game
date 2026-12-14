@@ -38,6 +38,32 @@ The specs this is built to are in `docs/`: `01-station-guess.md`, the
 `telethon-richmessage-retrofit.md`, `STUN-p2p-spec.md` and its relay
 retrofit, `CFTURN-p2p-spec.md`.
 
+## Online matches
+
+**Find a match** on the party screen pairs a player with strangers who are
+also searching, then plays an ordinary party game over the same peer-to-peer
+pairing (STUN, then the Cloudflare relay). The player picks the match size, 2
+to 8, and is matched only with players who picked the same size. The queue is
+shared by every uwugames app, and this app is `mrtguess` in it. A search polls
+`POST /api/match` about every two seconds.
+
+- **Skill first, then anyone.** Skill is this browser's percentile (0 to 1) on
+  the best-score leaderboard, worked out on the server from rounds started and
+  submitted under its own `client_key` (`api/_lib/skill.js`, backed by
+  `mrtguessr_match_skill`). The browser never sends it. A browser with no
+  submitted round is unrated and counts as 0.5. Matching starts within 0.1 of
+  a player's skill and widens until, after 30 seconds, anyone matches.
+- **The longest-waiting player hosts**, with their own code; their options
+  apply and are shown to the others on "Match found". The host starts the
+  game when the match is full, or after 30 seconds with two or more players.
+  Online matches are party games, so they stay off the leaderboard.
+- **Names** are the one last used on the leaderboard, else "Player".
+- **Migrations:** `008_uwugames_matchmaking.sql` (the shared queue, the same
+  file in every uwugames repo) and `009_mrtguessr_match_skill.sql`. Without
+  `009`, matches still work, with everyone unrated.
+- **Rate limit (manual, Vercel Firewall):** `/api/match`, keyed by IP, 120
+  requests per 60 seconds, action Deny.
+
 ## First setup
 
 1. Run every file in `migrations/`, in order, in the Supabase SQL editor.
