@@ -247,7 +247,7 @@
             </section>
 
             <section id="partyLobby" class="panel hidden">
-                <p id="onlineTag" class="block-label hidden"><span class="tag">Online match</span></p>
+                <p id="onlineTag" class="block-label hidden"><span class="tag">Online match, ranked</span></p>
                 <div id="hostInvite" class="invite hidden">
                     <p class="block-label">Join with this code</p>
                     <button id="partyCode" class="party-code" type="button" aria-label="Copy the code">------</button>
@@ -350,6 +350,15 @@
                 <h3 id="pfTitle" class="result-title" tabindex="-1"></h3>
                 <table id="pfTable" class="board-table standings"></table>
                 <p id="pfNote" class="reveal-note"></p>
+                <div id="pfRanked" class="hidden">
+                    <p id="pfRankedText" class="reveal-note"></p>
+                    <form id="pfSubmitForm" class="guess" autocomplete="off">
+                        <label for="pfName" class="visually-hidden">Leaderboard name</label>
+                        <input id="pfName" class="field" type="text" placeholder="Name" maxlength="20" autocomplete="nickname" spellcheck="false" enterkeyhint="done">
+                        <button id="pfSubmitBtn" class="btn btn-primary" type="submit">Add to leaderboard</button>
+                    </form>
+                    <p id="pfSubmitMsg" class="share-msg" role="status" aria-live="polite"></p>
+                </div>
                 <div class="round-actions">
                     <button id="againBtn" class="btn btn-primary pill hidden" type="button"><span data-icon="refresh"></span>Play again</button>
                     <button id="pfWatchBtn" class="btn btn-quiet pill" type="button"><span data-icon="play"></span>Watch replay</button>

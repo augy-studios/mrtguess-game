@@ -16,14 +16,15 @@ import {
   getRelayIceServers, RELAY_TIMEOUT_MS, generateCode,
 } from "./p2p.js";
 import { MatchSearch, formatWait } from "./matchmaking.js";
-import { clientKey } from "./api.js";
+import { api, clientKey } from "./api.js";
+import { RankedPlay, describeError, isFinalError, partyRound, reportOf } from "./ranked.js";
 import { HOST_PID, LENGTHS, MAX_PLAYERS, PARTY_STATIONS_DEFAULT, PARTY_TURNS, PartyHost, cleanSeatName, forgetRoom, savedRoom } from "./party-host.js";
 import { DEFAULT_DIFFICULTY, PARTY_TURN_DEFAULT, DIFFICULTIES, HINT_LABELS, TURN_LIMITS, describeTurn, difficultyOf, lengthMultiplier } from "./rules.js";
 import { loadStations } from "./stations.js";
 import { qrToSvg } from "./qr.js";
 import { altNames, breakdown, clock, codeChips, hintRows, laterHintRows, maskMarkup, stationCount } from "./round-view.js";
 import { clearStation, showStation } from "./map.js";
-import { applyMapStyle, getSettings } from "./settings.js";
+import { applyMapStyle, getSettings, saveSettings } from "./settings.js";
 import { openReplay, partyReplayLink, shareLink } from "./replay.js";
 import { currentView, escapeHtml, hydrateIcons, showView } from "./ui.js";
 import { MATCH_TTL_MS, ONLINE_KEY, matchRecord, readMatch } from "./match-resume.js";
@@ -98,6 +99,17 @@ let searchTimer = null;
 let matchCtx = null;
 let matchSize = 4;
 let shownMask = "";
+// A ranked online match: this device's server rounds, the host's latest
+// snapshot as sent, how the last action went, and what was last reported.
+let rp = null;
+let rawSnap = null;
+let rankedFeedback = null;
+let rankedBusy = false;
+let reportedKey = "";
+let reportedAt = 0;
+let rankedSubmitted = new Set(); // round ids already on the leaderboard
+let rankedAutoDone = null;
+let starting = false;
 let wakeLock = null;
 const drawn = {};
 let armed = { hint: null, giveUp: null, leave: null };
@@ -171,6 +183,159 @@ function resumeMatch(m) {
 function endChat() {
   chatSeen = null;
   chatLive(false);
+  closeRanked();
+}
+
+/* ---- ranked online matches ---- */
+
+function closeRanked() {
+  rp?.close();
+  rp = null;
+  rawSnap = null;
+  rankedFeedback = null;
+  reportedKey = "";
+  rankedSubmitted = new Set();
+  rankedAutoDone = null;
+}
+
+function openRanked(raceId) {
+  closeRanked();
+  const p = new RankedPlay(raceId);
+  rp = p;
+  p.addEventListener("change", () => rp === p && rawSnap && draw(rawSnap));
+  p.addEventListener("error", ({ detail }) => {
+    if (rp !== p) return;
+    if (!isFinalError(detail.err)) setTimeout(() => rp === p && p.retry(detail.index), 3000);
+    if (rawSnap) draw(rawSnap);
+  });
+}
+
+// The host's snapshot with this device's own round in it, when the match is
+// ranked: the host never sees a station, so the round, the answer and what
+// the buttons do all come from the server.
+function withRanked(s) {
+  if (!s.ranked || !s.race_id) {
+    if (rp) closeRanked();
+    return s;
+  }
+  if (!rp || rp.raceId !== s.race_id) openRanked(s.race_id);
+  rawSnap = s;
+  const index = s.index;
+  if (s.phase === "turn") rp.ensure(index);
+  if (s.phase === "result") rp.reveal(index);
+  const view = rp.view(index);
+  const out = { ...s, round: null, answer: null, wait: null };
+  if (s.phase === "turn" || s.phase === "result") {
+    out.round = partyRound(view, index);
+    if (out.round && rankedFeedback?.index === index) out.round.feedback = rankedFeedback;
+    if (!view) {
+      const err = rp.failed.get(index);
+      out.wait = err ? describeError(err) : "Getting your station.";
+    }
+    if (view?.answer && s.phase === "result") out.answer = view.answer;
+  }
+  if (s.phase === "turn" && view) sendReport(view, index);
+  return out;
+}
+
+function sendReport(view, index) {
+  const r = reportOf(view, index);
+  const key = JSON.stringify(r);
+  // Again every few seconds, in case the host reloaded or the link dropped.
+  if (key === reportedKey && Date.now() - reportedAt < 3000) return;
+  reportedKey = key;
+  reportedAt = Date.now();
+  if (role === "host") room?.act(HOST_PID, { action: "report", ...r });
+  else guest?.send({ type: "input", action: "report", ...r });
+}
+
+async function rankedInput(action, extra) {
+  const index = snap?.index;
+  if (!rp || rankedBusy || index == null || !rp.view(index)) return;
+  const kind = action === "giveup" ? "giveup" : action;
+  rankedBusy = true;
+  const say = (text, tone) => {
+    rankedFeedback = { index, id: (rankedFeedback?.id ?? 0) + 1, text, tone };
+  };
+  try {
+    const out = await rp.act(index, kind, extra.text);
+    if (kind === "guess") {
+      if (out?.solved) say(`Solved for ${out.score} points.`, "ok");
+      else say(`Not ${extra.text}. 20 points off.`, "miss");
+    } else if (kind === "hint") {
+      say(`${HINT_LABELS[out?.bought_tier] ?? "A"} hint, ${out?.penalty ?? 0} points off.`, "");
+    } else say("You gave up on this one.", "");
+  } catch (err) {
+    say(err?.message || "That did not go through.", "error");
+    rp.refresh(index);
+  } finally {
+    rankedBusy = false;
+    if (rawSnap) draw(rawSnap);
+  }
+}
+
+// Starting a game: an online match first opens a ranked match on the server.
+// If that fails (migration not applied, offline) the game is played
+// Unranked, judged by the host as a party game is.
+async function startGame() {
+  const r = room;
+  if (!r || starting || !r.canStart()) return;
+  if (!r.online) {
+    r.start();
+    return;
+  }
+  starting = true;
+  let raceId = null;
+  try {
+    const st = r.room.settings;
+    raceId = (await api.openRace({ stations: st.stations, difficulty: st.difficulty, turn_seconds: st.turn })).race_id;
+  } catch {
+    raceId = null;
+  }
+  starting = false;
+  if (room === r) r.start({ raceId });
+}
+
+// Adds every solved station of the match to the leaderboard, in order.
+async function submitRanked(name, auto = false) {
+  const msg = $("pfSubmitMsg");
+  const btn = $("pfSubmitBtn");
+  if (!rp) return;
+  const todo = [...rp.views.values()].filter((v) => v.solved && !rankedSubmitted.has(v.round_id));
+  if (!todo.length) {
+    msg.textContent = "Nothing left to add.";
+    return;
+  }
+  btn.disabled = true;
+  msg.textContent = auto ? `Adding as ${name}.` : "Adding.";
+  let added = 0;
+  let skipped = 0;
+  let last = null;
+  let failure = "";
+  for (const v of todo.sort((a, b) => a.race_index - b.race_index)) {
+    try {
+      last = await api.submit(v.round_id, name);
+      rankedSubmitted.add(v.round_id);
+      added += 1;
+    } catch (err) {
+      if (["already_submitted", "expired", "too_fast", "overlap"].includes(err.code)) {
+        rankedSubmitted.add(v.round_id);
+        skipped += 1;
+      } else {
+        failure = err.code === "offline" ? "No connection. Try again once you are back online." : err.message || "That did not go through.";
+        break;
+      }
+    }
+  }
+  if (last) {
+    saveSettings({ name: last.name });
+    msg.textContent =
+      `Added ${added} ${added === 1 ? "station" : "stations"} as ${last.name}. Best score ${last.best_score}, ranked ${last.rank}. ` +
+      `Total ${last.total}, ranked ${last.total_rank}.` +
+      (skipped ? ` ${skipped} could not be added.` : "");
+  } else msg.textContent = failure || (skipped ? "None of them could be added." : "");
+  if (failure && last) msg.textContent += ` ${failure}`;
+  if (!failure) btn.disabled = [...rp.views.values()].every((v) => !v.solved || rankedSubmitted.has(v.round_id));
 }
 
 function sendChat(text) {
@@ -416,7 +581,7 @@ async function hostMatch(m) {
       } else if (here >= m.size || (waited >= MATCH_WAIT_MS && here >= 2)) {
         clearInterval(ctx.autoTimer);
         ctx.autoTimer = null;
-        r.start();
+        startGame();
       } else if (waited >= MATCH_WAIT_MS) {
         clearInterval(ctx.autoTimer);
         ctx.autoTimer = null;
@@ -768,13 +933,18 @@ function notice(text, { retry = false, icon = "users" } = {}) {
 /* ---- sending a move ---- */
 
 function input(action, extra = {}) {
+  if (snap?.ranked) {
+    rankedInput(action, extra);
+    return;
+  }
   if (role === "host") room?.act(HOST_PID, { action, ...extra });
   else guest?.send({ type: "input", action, ...extra });
 }
 
 /* ---- drawing a snapshot ---- */
 
-function draw(s) {
+function draw(raw) {
+  const s = withRanked(raw);
   snap = s;
   // "Match found" stays up a moment before the lobby.
   if (matchCtx && !matchCtx.seen) {
@@ -848,6 +1018,10 @@ function drawBar() {
   $("partyBarText").textContent = text;
   $("partyBarLabel").textContent = armed.leave ? "Tap again" : role === "host" ? "End party" : "Leave";
 }
+
+// "Ranked" or "Unranked" on an online match, so nobody wonders whether the
+// station counts; manual parties are never ranked and say nothing.
+const rankLabel = (s) => (s.online ? (s.ranked ? ", Ranked" : ", Unranked") : "");
 
 function settingsLine(st) {
   return [
@@ -945,19 +1119,19 @@ function press(selector, isOn) {
 function drawReady(s) {
   $("readyTitle").textContent = `Station ${s.index + 1} of ${s.count}`;
   $("readyCount").textContent = String(Math.max(1, Math.ceil((s.left_ms ?? 0) / 1000)));
-  $("readyNote").textContent = settingsLine({ ...s.settings, stations: s.count });
+  $("readyNote").textContent = settingsLine({ ...s.settings, stations: s.count }) + (s.online ? `. ${s.ranked ? "Ranked" : "Unranked"}.` : "");
 }
 
 function drawPlay(s) {
   const r = s.round;
-  $("pStation").textContent = `Station ${s.index + 1} of ${s.count}`;
+  $("pStation").textContent = `Station ${s.index + 1} of ${s.count}${rankLabel(s)}`;
   $("pClock").textContent = clock(s.left_ms ?? 0);
   $("pTimeBar").firstElementChild.style.transform = `scaleX(${s.phase_ms ? (s.left_ms ?? 0) / s.phase_ms : 0})`;
   $("pTimeBar").classList.toggle("low", (s.left_ms ?? 0) < 10_000);
 
   if (!r) {
     $("pScore").textContent = "0";
-    $("pFeedback").textContent = "You join from the next station.";
+    $("pFeedback").textContent = s.wait ?? "You join from the next station.";
     $("pGuessForm").classList.add("hidden");
     $("pActions").classList.add("hidden");
     drawStandingsList(s);
@@ -1130,8 +1304,31 @@ function drawFinal(s) {
       `</tbody>`;
     $("pfNote").textContent =
       `Game score is points × ${s.length_multiplier} for ${stationCount(s.count)}. ` +
-      "Party games stay off the leaderboard.";
+      (s.ranked
+        ? "Standings are as each device reports them; the leaderboard counts only what the server checked."
+        : s.online
+          ? "Unranked: the ranked match could not be opened, so this game stays off the leaderboard."
+          : "Party games stay off the leaderboard.");
   });
+  // A ranked match: each solved station can go on the leaderboard.
+  const solved = rp ? [...rp.views.values()].filter((v) => v.solved).length : 0;
+  $("pfRanked").classList.toggle("hidden", !s.ranked);
+  $("pfWatchBtn").classList.toggle("hidden", Boolean(s.ranked));
+  $("pfShareBtn").classList.toggle("hidden", Boolean(s.ranked));
+  if (s.ranked) {
+    once("pfRanked", `${s.race_id}|${solved}`, () => {
+      $("pfRankedText").textContent = solved
+        ? `You solved ${solved} ${solved === 1 ? "station" : "stations"} in this ranked match. Add them to the leaderboard.`
+        : "You solved no stations in this ranked match, so there is nothing to add.";
+      $("pfSubmitForm").classList.toggle("hidden", solved === 0);
+      $("pfName").value = getSettings().name ?? "";
+    });
+    const prefs = getSettings();
+    if (solved && prefs.auto_submit && prefs.name && rankedAutoDone !== s.race_id) {
+      rankedAutoDone = s.race_id;
+      submitRanked(prefs.name, true);
+    }
+  }
   $("againBtn").classList.toggle("hidden", !s.is_host);
   $("pfWait").classList.toggle("hidden", s.is_host);
   if (s.replay_url && drawn.replayUrl !== s.replay_url) {
@@ -1330,7 +1527,16 @@ function wire() {
     if (btn) removePlayer(btn.dataset.kick, btn.dataset.name);
   });
   initChat({ send: sendChat });
-  $("startBtn").addEventListener("click", () => room?.start());
+  $("startBtn").addEventListener("click", startGame);
+  $("pfSubmitForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const name = $("pfName").value.trim();
+    if (!name) {
+      $("pfSubmitMsg").textContent = "Enter a name.";
+      return;
+    }
+    submitRanked(name);
+  });
 
   // A station.
   $("pGuessForm").addEventListener("submit", (e) => {

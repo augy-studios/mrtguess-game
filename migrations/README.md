@@ -17,6 +17,7 @@ the station data, is a new file with the next number.
 | `007_mrtguessr_tamil_hint.sql` | Rounds get a `rules_version`, so the API can tell rounds from before the Tamil name hint (letters at tier 5) from those after (letters at 6). |
 | `008_uwugames_matchmaking.sql` | The online match queue, shared by every uwugames app. The same file in each repo; safe to run again. |
 | `009_mrtguessr_match_skill.sql` | `mrtguessr_match_skill`: a client key's percentile on the best-score board, for matchmaking. |
+| `010_mrtguessr_match_ranked.sql` | `mrtguessr_races` (a ranked online match), and `race_id`, `race_index`, `race_seat` on rounds. Run before deploying ranked matches; until then matches are played Unranked. |
 
 `002` and `python scripts/seed_supabase.py` load the same rows; use either.
 After refreshing `main-site/data/`, `python scripts/seed_supabase.py --sql`

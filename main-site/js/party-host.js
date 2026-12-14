@@ -52,6 +52,9 @@ const TICK_MS = 50;
 // pings every second, so this is several missed pings, not one slow one.
 const SILENT_MS = 5000;
 const SAVE_EVERY_MS = 500;
+// The most one station can score: 1000 at the top difficulty, time limit and
+// speed multipliers, rounded up.
+const MAX_REPORTED_POINTS = 4000;
 // An online match reopened after a reload waits for the broker to let go of
 // its code: this many tries, this far apart.
 const TAKEN_TRIES = 10;
@@ -128,10 +131,16 @@ export class PartyHost extends EventTarget {
       replay_url: null,
       online: this.online,
       banned: [],
+      // A ranked online match: the devices play server-tracked rounds and
+      // only report how each station went; see js/ranked.js.
+      ranked: false,
+      race_id: null,
     };
     // Players the host removed: their player id and the links they used are
     // refused for the rest of the party.
     this.room.banned ??= [];
+    this.room.ranked ??= false;
+    this.room.race_id ??= null;
     this.bannedPeers = new Set();
     this.chatLimit = makeRateLimit();
     this.net = null;
@@ -258,7 +267,8 @@ export class PartyHost extends EventTarget {
     this.heard.set(id, Date.now());
 
     // Arriving mid-turn: they play the rest of it, on the same clock.
-    if (r.phase === "turn" && !r.turn.events[pid]) r.turn.events[pid] = [];
+    if (r.phase === "turn" && r.ranked) r.turn.reports[pid] ??= { done: false, points: 0, how: null };
+    else if (r.phase === "turn" && !r.turn.events[pid]) r.turn.events[pid] = [];
     this.changed();
   }
 
@@ -321,7 +331,7 @@ export class PartyHost extends EventTarget {
   }
 
   station() {
-    return this.room.turn ? this.stations.byName.get(this.room.turn.station.toLowerCase()) : null;
+    return this.room.turn?.station ? this.stations.byName.get(this.room.turn.station.toLowerCase()) : null;
   }
 
   /* ---- what the host does ---- */
@@ -344,7 +354,9 @@ export class PartyHost extends EventTarget {
     return this.room.phase === "lobby" && this.present().size >= 2;
   }
 
-  start() {
+  // raceId: the ranked match this game is played in (api/race/open.js), or
+  // none for an unranked game, which the host judges itself.
+  start({ raceId = null } = {}) {
     if (!this.canStart()) return;
     const r = this.room;
     const now = Date.now();
@@ -353,9 +365,14 @@ export class PartyHost extends EventTarget {
       s.total = 0;
       s.solved = 0;
     }
-    r.order = shuffle(this.stations.rows, randomInt)
-      .slice(0, r.settings.stations)
-      .map((s) => s.name_en);
+    r.ranked = Boolean(raceId);
+    r.race_id = raceId;
+    // A ranked match's stations are on the server; the host never sees them.
+    r.order = r.ranked
+      ? Array.from({ length: r.settings.stations }, (_, i) => String(i + 1))
+      : shuffle(this.stations.rows, randomInt)
+          .slice(0, r.settings.stations)
+          .map((s) => s.name_en);
     r.index = 0;
     r.history = [];
     r.roster = r.seats.map((s) => ({ pid: s.pid, name: s.name }));
@@ -377,6 +394,8 @@ export class PartyHost extends EventTarget {
     if (r.phase !== "final") return;
     r.seats = r.seats.filter((s) => !s.left);
     r.phase = "lobby";
+    r.ranked = false;
+    r.race_id = null;
     r.turn = null;
     r.index = -1;
     r.ends_at = null;
@@ -442,10 +461,14 @@ export class PartyHost extends EventTarget {
     }
     if (input.action === "replay") {
       // A guest asking for the replay link: the host's page makes it.
-      if (r.phase === "final" && !r.replay_url) this.dispatchEvent(new CustomEvent("replay-wanted"));
+      if (r.phase === "final" && !r.replay_url && !r.ranked) this.dispatchEvent(new CustomEvent("replay-wanted"));
       return;
     }
 
+    if (input.action === "report") {
+      this.report(pid, input);
+      return;
+    }
     const turn = r.turn;
     const events = turn?.events[pid];
     if (r.phase !== "turn" || !events) return;
@@ -481,6 +504,22 @@ export class PartyHost extends EventTarget {
     this.maybeEndTurn(now);
   }
 
+  // A ranked match: how a device says its own station went. It is shown in the
+  // standings and decides when the station ends; it is not what the
+  // leaderboard counts, which is the server's own record of the round.
+  report(pid, input) {
+    const r = this.room;
+    const rep = r.turn?.reports?.[pid];
+    if (!r.ranked || r.phase !== "turn" || !rep || Number(input.index) !== r.index) return;
+    const points = Math.floor(Number(input.points));
+    rep.points = Number.isFinite(points) ? Math.max(0, Math.min(MAX_REPORTED_POINTS, points)) : 0;
+    rep.done = input.done === true;
+    rep.how = rep.done ? (["solved", "gave_up", "out"].includes(input.how) ? input.how : "gave_up") : null;
+    if (rep.how !== "solved") rep.points = 0;
+    this.changed();
+    this.maybeEndTurn(Date.now());
+  }
+
   say(pid, text, tone) {
     const fb = this.room.turn.feedback;
     fb[pid] = { id: (fb[pid]?.id ?? 0) + 1, text, tone };
@@ -491,6 +530,22 @@ export class PartyHost extends EventTarget {
   beginTurn(now) {
     const r = this.room;
     const name = r.order[r.index];
+    if (r.ranked) {
+      for (const s of r.seats) if (!r.roster.some((p) => p.pid === s.pid)) r.roster.push({ pid: s.pid, name: s.name });
+      r.turn = {
+        station: null,
+        started_at: now,
+        order: [],
+        events: {},
+        reports: Object.fromEntries(r.seats.filter((s) => !s.left).map((s) => [s.pid, { done: false, points: 0, how: null }])),
+        feedback: {},
+        end: null,
+      };
+      r.phase = "turn";
+      r.ends_at = now + turnMs(r.settings.turn);
+      this.changed();
+      return;
+    }
     r.turn = {
       station: name,
       started_at: now,
@@ -513,7 +568,9 @@ export class PartyHost extends EventTarget {
     const present = this.present();
     const limit = turnMs(r.settings.turn);
     const elapsed = now - r.turn.started_at;
-    const waiting = Object.entries(r.turn.events).some(
+    const waiting = r.ranked
+      ? Object.entries(r.turn.reports).some(([pid, rep]) => present.has(pid) && !rep.done)
+      : Object.entries(r.turn.events).some(
       ([pid, events]) => present.has(pid) && !turnState(r.turn.station, r.settings, events, limit, elapsed).done
     );
     if (!waiting || elapsed >= limit) this.endTurn(now);
@@ -525,6 +582,20 @@ export class PartyHost extends EventTarget {
     const end = Math.min(now - turn.started_at, turnMs(r.settings.turn));
     turn.end = end;
     turn.points = {};
+    if (r.ranked) {
+      for (const [pid, rep] of Object.entries(turn.reports)) {
+        turn.points[pid] = rep.points;
+        const seat = this.seat(pid);
+        if (seat) {
+          seat.total += rep.points;
+          if (rep.how === "solved") seat.solved += 1;
+        }
+      }
+      r.phase = "result";
+      r.ends_at = now + RESULT_MS;
+      this.changed();
+      return;
+    }
     for (const [pid, events] of Object.entries(turn.events)) {
       const s = turnState(turn.station, r.settings, events, end, end);
       turn.points[pid] = s.points;
@@ -609,8 +680,11 @@ export class PartyHost extends EventTarget {
 
     const players = r.seats.map((s) => {
       const events = turn?.events[s.pid];
+      const rep = turn?.reports?.[s.pid];
       let status = null;
-      if (events && (r.phase === "turn" || r.phase === "result")) {
+      if (r.ranked && rep && (r.phase === "turn" || r.phase === "result")) {
+        status = rep.done ? (rep.how === "solved" ? "solved" : "gave_up") : over ? "out" : "playing";
+      } else if (events && (r.phase === "turn" || r.phase === "result")) {
         const st = turnState(turn.station, r.settings, events, turn.end ?? limit, elapsed);
         status = st.done?.by === "solved" ? "solved" : st.done ? "gave_up" : over ? "out" : "playing";
       }
@@ -636,6 +710,8 @@ export class PartyHost extends EventTarget {
       is_host: pid === HOST_PID,
       code: pid === HOST_PID ? this.code : null,
       online: Boolean(r.online),
+      ranked: Boolean(r.ranked),
+      race_id: r.ranked ? r.race_id : null,
       settings: r.settings,
       max_stations: this.stations.rows.length,
       length_multiplier: lengthMultiplier(r.order.length || r.settings.stations),
@@ -650,7 +726,7 @@ export class PartyHost extends EventTarget {
     };
 
     const events = turn?.events[pid];
-    if (turn && events && (r.phase === "turn" || r.phase === "result")) {
+    if (turn && events && !r.ranked && (r.phase === "turn" || r.phase === "result")) {
       const station = this.station();
       const name = turn.station;
       const s = turnState(name, r.settings, events, turn.end ?? limit, elapsed);
@@ -670,7 +746,7 @@ export class PartyHost extends EventTarget {
         feedback: turn.feedback[pid] ?? null,
       };
     }
-    if (turn && over && r.phase === "result") {
+    if (turn && over && r.phase === "result" && !r.ranked) {
       const station = this.station();
       out.answer = {
         name_en: turn.station,

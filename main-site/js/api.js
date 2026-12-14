@@ -63,6 +63,12 @@ const round = (path, roundId, extra = {}) =>
 export const api = {
   newRound: ({ difficulty, turn_seconds } = {}) =>
     call("POST", "/api/round/new", { client_key: clientKey(), difficulty, turn_seconds }),
+  // Ranked online matches: the host opens one, every player takes a round of
+  // their own at each station of it.
+  openRace: ({ stations, difficulty, turn_seconds }) =>
+    call("POST", "/api/race/open", { client_key: clientKey(), stations, difficulty, turn_seconds }),
+  raceRound: (raceId, index) =>
+    call("POST", "/api/round/new", { client_key: clientKey(), race_id: raceId, race_index: index }),
   state: (roundId) => round("state", roundId),
   hint: (roundId) => round("hint", roundId),
   giveUp: (roundId) => round("giveup", roundId),

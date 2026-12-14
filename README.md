@@ -56,7 +56,17 @@ shared by every uwugames app, and this app is `mrtguess` in it. A search polls
 - **The longest-waiting player hosts**, with their own code; their options
   apply and are shown to the others on "Match found". The host starts the
   game when the match is full, or after 30 seconds with two or more players.
-  Online matches are party games, so they stay off the leaderboard.
+- **Ranked.** Each player plays every station as a server-tracked round of
+  their own (`POST /api/round/new` with `race_id` and `race_index`, under their
+  own `client_key`), on the same station for everybody, chosen by a seed that
+  stays on the server (`api/_lib/race.js`, `mrtguessr_races`). The host only
+  keeps the clock and the standings and never sees an answer; devices report
+  how each station went, which is display only. At the end each player adds
+  their solved stations to the leaderboard through the usual submit (or
+  automatically, if Settings has that on). Eight players at most, ten minutes
+  from the host's start to take a seat. If the match cannot be opened, the game
+  is played **Unranked** as a party game and says so on screen. Manual
+  host/join parties are not ranked.
 - **Reload:** the tab remembers its match in session storage for 15 minutes
   (`js/match-resume.js`). After a reload the host reopens the same code as an
   ordinary party, settings and room kept, and starts it by hand; guests rejoin

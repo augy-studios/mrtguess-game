@@ -9,6 +9,7 @@ dependencies; the seed needs Python 3.10 or later and no dependencies.
 | `vendor-sgraildata.mjs <clone>` | Rebuilds `main-site/data/` from a local sgraildata clone. |
 | `test-chat.mjs` | Chat filter, rate limit, host relay and kick refusal, with no DOM. |
 | `test-resume.mjs` | The stored online match record and a host reopening on the same code. |
+| `test-ranked.mjs` | Ranked online matches: race rules, `/api/race/open` and `/api/round/new` against an in-memory Supabase, the host side. |
 | `check-sw.mjs` | Fails if `skipWaiting()` or `clients.claim()` appear outside the service worker's message handler, or other update bar rules break. |
 | `check-precache.mjs` | Fails if a `PRECACHE` entry is missing on disk, or a module or data file is not precached. |
 | `check-theme.mjs` | Fails if a page's pre-paint script drifts from the hours or key in `js/theme.js`. |

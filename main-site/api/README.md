@@ -30,6 +30,8 @@ A round is only visible to the key that started it.
 | `POST /api/replay/create` | `round_id, client_key, name?` for a solo round, or `replay` for a party game | `id`, for the link `/r/<id>` |
 | `GET /api/replay` | `?id=<id>` | `id, kind, verified, created_at, replay`, cached a day |
 | `POST /api/match` | `client_key`, `size`, `code`, `name?`, `settings?`, `ticket?` (or `action: "cancel"`) | online match queue: `waiting`, `matched` (role, code, players, host's settings) or `expired`. Skill comes from `_lib/skill.js`. |
+| `POST /api/race/open` | `client_key`, `stations`, `difficulty?`, `turn_seconds` | `race_id, stations, difficulty, turn_seconds`: the host of a ranked online match opens it. The seed that orders the stations never leaves the server. |
+| `POST /api/round/new` (ranked) | `client_key`, `race_id`, `race_index` | the round view plus `race_id`, `race_index`: this player's own round at that station of the match. The same round again on a reload. `409 race_full` (8 players), `410 race_over` (new players have 10 minutes), `404 no_race`. |
 | `POST /api/turn` | `{}` | `iceServers, ttl`: Cloudflare TURN credentials for the party relay. Same site only (`403` otherwise), `503` when off or not configured, `502` when Cloudflare refuses. Needs no Supabase and no `client_key`. |
 
 `state`, `giveup` and `name` are additions to the spec's list: clients poll

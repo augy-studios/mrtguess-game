@@ -14,6 +14,7 @@ ES modules, loaded from `app.js`. Every file here must also be listed in
 | `p2p.js` | Pairing over PeerJS, from `docs/STUN-p2p-spec.md`, with the Cloudflare TURN fallback from `docs/CFTURN-p2p-spec.md`: STUN first, relay credentials from `/api/turn` only after that fails. Loads PeerJS on first use. |
 | `matchmaking.js` | `MatchSearch`: online matches. Polls `/api/match` for players searching at the same match size, then hands the code and role to `party.js`. |
 | `match-resume.js` | The online match a tab remembers in session storage, read back after a reload. |
+| `ranked.js` | Ranked online matches on a device: its server rounds (`RankedPlay`), the round as the party screen draws it, and what is reported to the host. |
 | `chat-core.js` | The chat word filter, rate limit and on/off switch. Shared verbatim with the other uwugames repos. |
 | `chat.js` | The chat panel. Draws with `textContent` only; `party.js` feeds it. |
 | `qr.js` | QR codes for the join link, from uwuPromptr. |
