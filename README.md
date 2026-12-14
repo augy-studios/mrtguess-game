@@ -64,6 +64,26 @@ shared by every uwugames app, and this app is `mrtguess` in it. A search polls
 - **Rate limit (manual, Vercel Firewall):** `/api/match`, keyed by IP, 120
   requests per 60 seconds, action Deny.
 
+## Live chat
+
+Party games, including online matches, have a chat button with a panel. Chat is
+peer to peer only: a guest sends its message to the host, the host cleans it
+and relays it to everybody over the game's existing connection. It never goes
+to a server and is gone when the game ends.
+
+- Free text up to 140 characters, run through the GFTV word filter
+  (`js/chat-core.js`, the same file in every uwugames repo), plus one-tap quick
+  reactions. Links are masked.
+- The host limits each player to 3 messages in 5 seconds and tells a player
+  who goes over to slow down. Names come from the host's player list.
+- **Mute** a player in the panel (this device, this session). **Chat off** is a
+  switch in Settings, or "Turn chat off" in the panel; off hides the button,
+  sends nothing and drops incoming messages (the host still relays for others).
+- The host can **remove** a player (confirm first), in the lobby or in the
+  game. The player's id is refused for the rest of the party and its saved
+  rejoin is cleared.
+- Tests: `node scripts/test-chat.mjs`.
+
 ## First setup
 
 1. Run every file in `migrations/`, in order, in the Supabase SQL editor.

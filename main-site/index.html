@@ -360,6 +360,30 @@
             </section>
         </main>
 
+    <!-- Live chat: peer to peer through the host, never stored. js/chat.js -->
+    <button id="chatBtn" class="chat-fab hidden" type="button" aria-label="Chat" aria-expanded="false" aria-controls="chatPanel">
+        <span data-icon="chat"></span><span id="chatBadge" class="chat-badge hidden" aria-hidden="true">0</span>
+    </button>
+    <aside id="chatPanel" class="chat-panel hidden" aria-label="Chat">
+        <div class="chat-head">
+            <h3>Chat</h3>
+            <button id="chatCloseBtn" class="icon-btn small" type="button" aria-label="Close chat"><span data-icon="close"></span></button>
+        </div>
+        <ul id="chatLog" class="chat-log" role="log" aria-live="polite" aria-label="Messages" tabindex="0"></ul>
+        <div id="chatQuick" class="chat-quick" aria-label="Quick reactions"></div>
+        <form id="chatForm" class="chat-form" autocomplete="off">
+            <label for="chatInput" class="visually-hidden">Message</label>
+            <input id="chatInput" class="field" type="text" placeholder="Say something" maxlength="140" autocomplete="off" enterkeyhint="send">
+            <span id="chatCount" class="chat-count" aria-hidden="true"></span>
+            <button class="btn btn-primary" type="submit" aria-label="Send message"><span data-icon="send"></span></button>
+        </form>
+        <details id="chatMuteBox" class="chat-mute hidden">
+            <summary>Mute players</summary>
+            <ul id="chatPlayers" class="player-list compact"></ul>
+        </details>
+        <button id="chatOffBtn" class="btn btn-quiet pill" type="button">Turn chat off</button>
+    </aside>
+
         <!-- A replay, from a /r/ link or a party game just played. js/replay.js -->
         <main id="replay" class="card glass game replay" aria-labelledby="rvTitle" hidden>
             <div class="replay-head">
@@ -489,6 +513,13 @@
                 <span>Ask before buying a hint</span>
                 <span class="switch-state"></span><span class="switch" aria-hidden="true"></span>
             </button>
+
+            <p class="modal-section-label">Chat</p>
+            <button id="chatSetting" class="setting-toggle" type="button" role="switch" aria-checked="true">
+                <span>Chat in multiplayer games</span>
+                <span class="switch-state"></span><span class="switch" aria-hidden="true"></span>
+            </button>
+            <p class="mode-note">Peer to peer through the host, filtered, never stored. Off hides the chat button and drops incoming messages on this device.</p>
 
             <p class="modal-section-label">Map hint colours</p>
             <div class="mode-toggle thirds" id="mapStyleToggle">

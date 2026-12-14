@@ -37,6 +37,7 @@ import {
   turnState,
 } from "./rules.js";
 import { MAX_PLAYERS, cleanText } from "./replay-format.js";
+import { cleanChat, makeRateLimit } from "./chat-core.js";
 
 export { MAX_PLAYERS };
 export const LENGTHS = [5, 10, 20];
@@ -118,7 +119,13 @@ export class PartyHost extends EventTarget {
       started_at: null,
       replay_url: null,
       online: this.online,
+      banned: [],
     };
+    // Players the host removed: their player id and the links they used are
+    // refused for the rest of the party.
+    this.room.banned ??= [];
+    this.bannedPeers = new Set();
+    this.chatLimit = makeRateLimit();
     this.net = null;
     this.netStatus = { status: "idle" };
     this.peers = new Map(); // peer id -> pid
@@ -204,6 +211,11 @@ export class PartyHost extends EventTarget {
       this.net.dismiss(id, { type: "outdated" });
       return;
     }
+    if (this.room.banned.includes(pid)) {
+      this.bannedPeers.add(id);
+      this.net.dismiss(id, { type: "kicked" });
+      return;
+    }
     const name = cleanSeatName(metadata?.name) || "Player";
     const r = this.room;
     let seat = r.seats.find((s) => s.pid === pid);
@@ -251,6 +263,9 @@ export class PartyHost extends EventTarget {
       case "input":
         this.act(pid, message);
         break;
+      case "chat":
+        this.chat(pid, message.text);
+        break;
       case "bye":
         this.onBye(from, pid);
         break;
@@ -266,13 +281,18 @@ export class PartyHost extends EventTarget {
     this.peers.delete(from);
     this.heard.delete(from);
     this.net?.dropId(from);
+    this.freeSeat(pid);
+    this.changed();
+  }
+
+  freeSeat(pid) {
     const r = this.room;
     if (r.phase === "lobby") r.seats = r.seats.filter((s) => s.pid !== pid);
     else {
       const seat = this.seat(pid);
       if (seat) seat.left = true;
     }
-    this.changed();
+    this.chatLimit.forget(pid);
   }
 
   present() {
@@ -346,18 +366,41 @@ export class PartyHost extends EventTarget {
     this.changed();
   }
 
+  // Host only. The player is told, the link closed, the seat freed as when a
+  // guest leaves, and their player id refused from now on.
   kick(pid) {
-    if (pid === HOST_PID) return;
+    if (pid === HOST_PID || !this.seat(pid)) return;
     for (const [peer, p] of [...this.peers]) {
       if (p !== pid) continue;
       this.net?.dismiss(peer, { type: "kicked" });
+      this.bannedPeers.add(peer);
       this.peers.delete(peer);
       this.heard.delete(peer);
     }
-    const r = this.room;
-    r.seats = r.seats.filter((s) => s.pid !== pid);
-    if (r.turn) delete r.turn.events[pid];
+    if (!this.room.banned.includes(pid)) this.room.banned.push(pid);
+    this.freeSeat(pid);
     this.changed();
+  }
+
+  /* ---- chat ---- */
+
+  // A message from `pid` (the host's own, or a guest's): cleaned, rate
+  // limited, then sent to every guest, the sender included, and to the host's
+  // own screen. The name is the seat's, never the message's. The host relays
+  // even while its own screen has chat off. Nothing is stored.
+  chat(pid, raw) {
+    const seat = this.seat(pid);
+    if (!seat || typeof raw !== "string") return;
+    const text = cleanChat(raw);
+    if (!text) return;
+    if (!this.chatLimit.allow(pid)) {
+      if (pid === HOST_PID) this.dispatchEvent(new CustomEvent("chat-slow"));
+      else for (const [peer, p] of this.peers) if (p === pid) this.net?.send({ type: "chatSlow" }, peer);
+      return;
+    }
+    const msg = { type: "chat", from: pid, name: seat.name, text };
+    for (const [peer] of this.peers) this.net?.send(msg, peer);
+    this.dispatchEvent(new CustomEvent("chat", { detail: msg }));
   }
 
   setReplayUrl(url) {

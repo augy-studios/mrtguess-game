@@ -13,6 +13,8 @@ ES modules, loaded from `app.js`. Every file here must also be listed in
 | `party-host.js` | The party game itself, run on the hosting device: stations, clock, judging, snapshots. |
 | `p2p.js` | Pairing over PeerJS, from `docs/STUN-p2p-spec.md`, with the Cloudflare TURN fallback from `docs/CFTURN-p2p-spec.md`: STUN first, relay credentials from `/api/turn` only after that fails. Loads PeerJS on first use. |
 | `matchmaking.js` | `MatchSearch`: online matches. Polls `/api/match` for players searching at the same match size, then hands the code and role to `party.js`. |
+| `chat-core.js` | The chat word filter, rate limit and on/off switch. Shared verbatim with the other uwugames repos. |
+| `chat.js` | The chat panel. Draws with `textContent` only; `party.js` feeds it. |
 | `qr.js` | QR codes for the join link, from uwuPromptr. |
 | `stations.js` | The station list from `data/stations.geojson`, for the party host and replays. |
 | `replay.js` | Replay links (short through the API, long in the link otherwise) and the replay player. |

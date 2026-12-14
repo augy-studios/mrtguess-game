@@ -26,6 +26,7 @@ import { clearStation, showStation } from "./map.js";
 import { applyMapStyle, getSettings } from "./settings.js";
 import { openReplay, partyReplayLink, shareLink } from "./replay.js";
 import { currentView, escapeHtml, hydrateIcons, showView } from "./ui.js";
+import { chatIncoming, chatLive, chatPlayers, chatSlow, chatSystem, initChat } from "./chat.js";
 
 const PANELS = ["partyStart", "partySearch", "partyMatched", "partyNotice", "partyLobby", "partyReady", "partyPlay", "partyResult", "partyFinal"];
 const NAME_KEY = "mrtguessr.party.name";
@@ -113,12 +114,47 @@ function resetDrawn() {
   shownMask = "";
 }
 
+const SESSION_PANELS = new Set(["partyLobby", "partyReady", "partyPlay", "partyResult", "partyFinal"]);
+// Who was in the party at the last snapshot, for "Bob joined" lines.
+let chatSeen = null;
+
 function showPanel(id) {
+  if (!SESSION_PANELS.has(id) && id !== "partyNotice") endChat();
   for (const p of PANELS) {
     const el = $(p);
     const on = p === id;
     if (el.classList.contains("hidden") === on) el.classList.toggle("hidden", !on);
   }
+}
+
+function endChat() {
+  chatSeen = null;
+  chatLive(false);
+}
+
+function sendChat(text) {
+  if (role === "host") room?.chat(HOST_PID, text);
+  else if (role === "guest") guest?.send({ type: "chat", text });
+}
+
+// Keeps the chat panel in step with the snapshot: who can be muted, and who
+// came and went.
+function syncChat(s) {
+  chatLive(true, s.you);
+  chatPlayers(s.players, s.you);
+  const here = new Map(s.players.filter((p) => p.here && !p.left).map((p) => [p.pid, p.name]));
+  if (chatSeen) {
+    for (const [pid, name] of here) if (!chatSeen.has(pid) && pid !== s.you) chatSystem(`${name} joined`);
+    for (const [pid, name] of chatSeen) if (!here.has(pid) && pid !== s.you) chatSystem(`${name} left`);
+  }
+  chatSeen = here;
+}
+
+function removePlayer(pid, name) {
+  if (role !== "host" || !room) return;
+  if (!window.confirm(`Remove ${name}?`)) return;
+  room.kick(pid);
+  chatSystem(`${name} was removed`);
 }
 
 function playerId() {
@@ -421,6 +457,8 @@ function beginHosting(r) {
   room.addEventListener("state", (e) => room === r && draw(e.detail));
   room.addEventListener("status", () => room === r && drawBar());
   room.addEventListener("replay-wanted", () => room === r && makeReplayLink());
+  room.addEventListener("chat", (e) => room === r && chatIncoming(e.detail));
+  room.addEventListener("chat-slow", () => room === r && chatSlow());
   room.open();
   keepAwake(true);
 }
@@ -608,7 +646,7 @@ function scheduleRetry() {
 
 const ENDINGS = {
   full: `This game is full: it has ${MAX_PLAYERS} players already.`,
-  kicked: "The host took you out of the game.",
+  kicked: "The host removed you from the game.",
   closed: "The host ended the party.",
   outdated: "This device has an older version of the game. Reload the page to update it.",
 };
@@ -617,6 +655,14 @@ function onGuestMessage(message) {
   lastHeard = performance.now();
   if (message.type === "state") {
     if (typeof message.phase === "string" && Array.isArray(message.players)) draw(message);
+    return;
+  }
+  if (message.type === "chat") {
+    if (typeof message.from === "string") chatIncoming(message);
+    return;
+  }
+  if (message.type === "chatSlow") {
+    chatSlow();
     return;
   }
   if (ENDINGS[message.type]) endGuest(ENDINGS[message.type]);
@@ -637,6 +683,7 @@ function endGuest(text) {
   snap = null;
   resetDrawn();
   $("partyBar").classList.add("hidden");
+  endChat();
   notice(text, { icon: "users" });
   keepAwake(false);
 }
@@ -661,6 +708,7 @@ function notice(text, { retry = false, icon = "users" } = {}) {
     matchStatus(text);
     return;
   }
+  if (!role) endChat();
   const again = retry && matchCtx && (matchCtx.hostFailed || (matchCtx.role === "guest" && !matchCtx.seen));
   $("partyRetryLabel").textContent = again ? "Search again" : "Reconnect";
   $("partyNoticeIcon").setAttribute("data-icon", icon);
@@ -697,6 +745,7 @@ function draw(s) {
     matchCtx.seen = true;
   }
   drawBar();
+  syncChat(s);
   switch (s.phase) {
     case "lobby":
       drawLobby(s);
@@ -811,7 +860,7 @@ function drawLobby(s) {
         const tags = [p.host ? "Host" : "", p.pid === s.you ? "You" : "", p.here ? "" : "Away"].filter(Boolean);
         const kick =
           isHost && !p.host
-            ? `<button type="button" class="icon-btn small" data-kick="${escapeHtml(p.pid)}" aria-label="Remove ${escapeHtml(p.name)}"><span data-icon="close"></span></button>`
+            ? `<button type="button" class="icon-btn small" data-kick="${escapeHtml(p.pid)}" data-name="${escapeHtml(p.name)}" aria-label="Remove ${escapeHtml(p.name)}"><span data-icon="close"></span></button>`
             : "";
         return `<li class="${p.here ? "" : "away"}"><span class="player-name">${escapeHtml(p.name)}</span>${tags
           .map((t) => `<span class="tag">${t}</span>`)
@@ -949,15 +998,20 @@ const STATUS_TEXT = { playing: "Guessing", solved: "Solved", gave_up: "Gave up",
 
 function drawStandingsList(s) {
   const players = s.players.filter((p) => !p.left);
-  once("pPlayers", JSON.stringify([players, s.you]), () => {
+  once("pPlayers", JSON.stringify([players, s.you, s.is_host]), () => {
     $("pPlayers").innerHTML = players
       .map((p) => {
         const state = p.here ? (STATUS_TEXT[p.status] ?? "Next station") : "Away";
+        const kick =
+          s.is_host && !p.host
+            ? `<button type="button" class="icon-btn small" data-kick="${escapeHtml(p.pid)}" data-name="${escapeHtml(p.name)}" aria-label="Remove ${escapeHtml(p.name)}"><span data-icon="close"></span></button>`
+            : "";
         return `<li class="${p.here ? "" : "away"}"><span class="player-name">${escapeHtml(p.name)}${
           p.pid === s.you ? ' <span class="tag">You</span>' : ""
-        }</span><span class="state ${escapeHtml(p.status ?? "")}">${state}</span><span class="total">${p.total}</span></li>`;
+        }</span><span class="state ${escapeHtml(p.status ?? "")}">${state}</span><span class="total">${p.total}</span>${kick}</li>`;
       })
       .join("");
+    hydrateIcons($("pPlayers"));
   });
 }
 
@@ -1220,8 +1274,13 @@ function wire() {
   });
   $("lobbyPlayers").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-kick]");
-    if (btn) room?.kick(btn.dataset.kick);
+    if (btn) removePlayer(btn.dataset.kick, btn.dataset.name);
   });
+  $("pPlayers").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-kick]");
+    if (btn) removePlayer(btn.dataset.kick, btn.dataset.name);
+  });
+  initChat({ send: sendChat });
   $("startBtn").addEventListener("click", () => room?.start());
 
   // A station.
