@@ -19,7 +19,9 @@ export const CODE_LENGTH = 6;
 // 2: the Tamil name hint, tier 5, and letters at tier 6.
 // 3: ranked online matches, where each device plays server rounds and reports
 // how each station went; an older device cannot play one.
-export const PROTOCOL_VERSION = 3;
+// 4: the join carries a hidden player id, so a removed player stays removed
+// after a reload.
+export const PROTOCOL_VERSION = 4;
 const CONNECT_TIMEOUT_MS = 15000;
 
 // Supplying `config` replaces PeerJS's default, which includes a public TURN

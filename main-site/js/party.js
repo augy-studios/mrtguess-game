@@ -28,6 +28,7 @@ import { applyMapStyle, getSettings, saveSettings } from "./settings.js";
 import { openReplay, partyReplayLink, shareLink } from "./replay.js";
 import { currentView, escapeHtml, hydrateIcons, showView } from "./ui.js";
 import { MATCH_TTL_MS, ONLINE_KEY, matchRecord, readMatch } from "./match-resume.js";
+import { getPlayerId } from "./player-id.js";
 import { chatIncoming, chatLive, chatPlayers, chatSlow, chatSystem, initChat } from "./chat.js";
 
 const PANELS = ["partyStart", "partySearch", "partyMatched", "partyNotice", "partyLobby", "partyReady", "partyPlay", "partyResult", "partyFinal"];
@@ -745,7 +746,7 @@ async function attempt(nextMode, { relayFirst = false } = {}) {
   g.addEventListener("message", ({ detail }) => guest === g && onGuestMessage(detail.message));
   if (!snap && mode === "direct") notice("Connecting to the host.", { icon: "users" });
   try {
-    await g.connect(code, { pid: playerId(), name: matchCtx ? matchSeatName() : savedName() || "Player" }, {
+    await g.connect(code, { pid: playerId(), hid: getPlayerId(), name: matchCtx ? matchSeatName() : savedName() || "Player" }, {
       iceServers,
       timeoutMs: mode === "relay" ? RELAY_TIMEOUT_MS : undefined,
     });
@@ -1628,7 +1629,7 @@ export function initParty() {
         beginHosting(
           saved
             ? new PartyHost({ stations, name: savedName(), saved })
-            : new PartyHost({ stations, name: matchSeatName(), code: om.code, online: true })
+            : new PartyHost({ stations, name: matchSeatName(), code: om.code, online: true, resumed: true })
         );
         if (online && om) resumeMatch({ ...om, role: "host" });
       })

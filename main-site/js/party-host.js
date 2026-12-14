@@ -38,6 +38,7 @@ import {
 } from "./rules.js";
 import { MAX_PLAYERS, cleanText } from "./replay-format.js";
 import { cleanChat, makeRateLimit } from "./chat-core.js";
+import { validPlayerId } from "./player-id.js";
 
 export { MAX_PLAYERS };
 export const LENGTHS = [5, 10, 20];
@@ -85,6 +86,21 @@ const session = storage("sessionStorage");
 
 export function forgetRoom() {
   session.set(ROOM_KEY, null);
+  session.set(BANNED_IDS_KEY, null);
+}
+
+// The hidden ids of removed players (js/player-id.js), kept for this tab so a
+// reload that re-hosts the same code keeps them out. Never sent anywhere.
+const BANNED_IDS_KEY = "mrtguessr.party.bannedPids";
+const MAX_BANNED_IDS = 50;
+
+export function savedBannedIds() {
+  try {
+    const list = JSON.parse(session.get(BANNED_IDS_KEY) ?? "[]");
+    return Array.isArray(list) ? list.map(validPlayerId).filter(Boolean).slice(-MAX_BANNED_IDS) : [];
+  } catch {
+    return [];
+  }
 }
 
 export function savedRoom() {
@@ -112,7 +128,9 @@ export class PartyHost extends EventTarget {
   // stations: loadStations()'s result. saved: savedRoom(), to carry on.
   // code and online: an online match, hosted on exactly the code matchmaking
   // gave. Its code never replaces the personal host code in storage.
-  constructor({ stations, name, saved = null, code = null, online = false }) {
+  // resumed: an online match hosted again on its own code after a reload, so
+  // the bans carry on. A brand-new game starts with none.
+  constructor({ stations, name, saved = null, code = null, online = false, resumed = false }) {
     super();
     this.stations = stations;
     this.code = saved?.code ?? code ?? null;
@@ -142,6 +160,9 @@ export class PartyHost extends EventTarget {
     this.room.ranked ??= false;
     this.room.race_id ??= null;
     this.bannedPeers = new Set();
+    this.bannedIds = new Set(saved || resumed ? savedBannedIds() : []);
+    this.hids = new Map(); // pid -> hidden player id, never relayed or shown
+    if (!saved && !resumed) session.set(BANNED_IDS_KEY, null);
     this.chatLimit = makeRateLimit();
     this.net = null;
     this.netStatus = { status: "idle" };
@@ -228,6 +249,7 @@ export class PartyHost extends EventTarget {
     // A moment for the goodbyes to go out before the peer goes.
     setTimeout(() => net?.close(), 500);
     session.set(ROOM_KEY, null);
+    session.set(BANNED_IDS_KEY, null);
     if (!this.online) local.set(CODE_KEY, null);
   }
 
@@ -237,11 +259,14 @@ export class PartyHost extends EventTarget {
       this.net.dismiss(id, { type: "outdated" });
       return;
     }
-    if (this.room.banned.includes(pid)) {
+    const hid = validPlayerId(metadata?.hid);
+    if (this.room.banned.includes(pid) || (hid && this.bannedIds.has(hid))) {
       this.bannedPeers.add(id);
       this.net.dismiss(id, { type: "kicked" });
       return;
     }
+    if (hid) this.hids.set(pid, hid);
+    else this.hids.delete(pid);
     const name = cleanSeatName(metadata?.name) || "Player";
     const r = this.room;
     let seat = r.seats.find((s) => s.pid === pid);
@@ -414,6 +439,11 @@ export class PartyHost extends EventTarget {
       this.heard.delete(peer);
     }
     if (!this.room.banned.includes(pid)) this.room.banned.push(pid);
+    const hid = this.hids.get(pid);
+    if (hid) {
+      this.bannedIds.add(hid);
+      session.set(BANNED_IDS_KEY, JSON.stringify([...this.bannedIds].slice(-MAX_BANNED_IDS)));
+    }
     this.freeSeat(pid);
     this.changed();
   }

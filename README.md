@@ -96,6 +96,8 @@ to a server and is gone when the game ends.
 - The host can **remove** a player (confirm first), in the lobby or in the
   game. The player's id is refused for the rest of the party and its saved
   rejoin is cleared.
+- Kicks also use a hidden random per-browser id so a reload doesn't get round
+  them; the id isn't the leaderboard key and never leaves the game connection.
 - Tests: `node scripts/test-chat.mjs`.
 
 ## First setup

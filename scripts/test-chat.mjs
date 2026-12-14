@@ -5,6 +5,21 @@
 import assert from "node:assert/strict";
 import { cleanChat, makeRateLimit, CHAT_MAX } from "../main-site/js/chat-core.js";
 import { PartyHost, HOST_PID } from "../main-site/js/party-host.js";
+import { getPlayerId, validPlayerId } from "../main-site/js/player-id.js";
+
+// The hidden player id, with stubbed storage.
+const mem = () => {
+  const m = new Map();
+  return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), m };
+};
+globalThis.window = { sessionStorage: mem(), localStorage: mem() };
+globalThis.localStorage = window.localStorage;
+const idA = getPlayerId();
+assert.equal(getPlayerId(), idA);
+assert.equal(localStorage.getItem("uwugames.playerId"), idA);
+assert.equal(validPlayerId(idA), idA);
+for (const bad of [42, null, undefined, {}, "short", "x".repeat(65), "has space 12345678", "bad_chars!!!!!!"]) assert.equal(validPlayerId(bad), null);
+
 
 // The filter.
 assert.equal(cleanChat("hello there"), "hello there");
@@ -81,5 +96,52 @@ host.kick(HOST_PID); // the host cannot remove itself
 assert.ok(host.seat(HOST_PID));
 // The ban is in the saved room, so a reloaded host keeps it.
 assert.ok(host.room.banned.includes("pidAAAAAAAA"));
+
+
+// The hidden id: a kick bans it too, so a new peer id and a new seat id do not
+// help. It is never put in a snapshot or a chat line.
+const HID = "11111111-2222-3333-4444-555555555555";
+const host2 = new PartyHost({ stations: { rows: [], byName: new Map() }, name: "Hosty", code: "ABCDEF", online: true });
+clearInterval(host2.timer);
+host2.net = net;
+host2.onJoin("peerC", { pid: "pidCCCCCCCC", hid: HID, name: "Cat" });
+assert.ok(host2.seat("pidCCCCCCCC"));
+assert.equal(JSON.stringify(host2.snapshotFor("pidCCCCCCCC")).includes(HID), false);
+host2.kick("pidCCCCCCCC");
+assert.deepEqual(JSON.parse(window.sessionStorage.getItem("mrtguessr.party.bannedPids")), [HID]);
+sent.length = 0;
+host2.onJoin("peerC2", { pid: "pidDDDDDDDD", hid: HID, name: "Cat again" });
+assert.deepEqual(sent[0], { dismissed: "peerC2", m: { type: "kicked" } });
+assert.equal(host2.seat("pidDDDDDDDD"), undefined);
+// A junk id is ignored, not trusted: a different guest still gets in.
+host2.onJoin("peerE", { pid: "pidEEEEEEEE", hid: "bad id!", name: "Eve" });
+assert.ok(host2.seat("pidEEEEEEEE"));
+
+// A host reload that re-hosts the same code keeps the bans.
+const saved = JSON.parse(JSON.stringify({ code: "ABCDEF", room: host2.room }));
+const host3 = new PartyHost({ stations: { rows: [], byName: new Map() }, name: "Hosty", saved });
+clearInterval(host3.timer);
+host3.net = net;
+sent.length = 0;
+host3.onJoin("peerC3", { pid: "pidFFFFFFFF", hid: HID, name: "Cat" });
+assert.deepEqual(sent[0], { dismissed: "peerC3", m: { type: "kicked" } });
+const host4 = new PartyHost({ stations: { rows: [], byName: new Map() }, name: "Hosty", code: "ABCDEF", online: true, resumed: true });
+clearInterval(host4.timer);
+assert.ok(host4.bannedIds.has(HID));
+// A brand-new game starts clean.
+const host5 = new PartyHost({ stations: { rows: [], byName: new Map() }, name: "Hosty" });
+clearInterval(host5.timer);
+assert.equal(host5.bannedIds.size, 0);
+assert.equal(window.sessionStorage.getItem("mrtguessr.party.bannedPids"), null);
+
+// Junk in storage makes a new id.
+const junkStore = mem();
+junkStore.setItem("uwugames.playerId", "no");
+const ids = await import("../main-site/js/player-id.js?fresh");
+globalThis.localStorage = junkStore;
+const fresh = ids.getPlayerId();
+assert.notEqual(fresh, "no");
+assert.ok(validPlayerId(fresh));
+assert.equal(junkStore.getItem("uwugames.playerId"), fresh);
 
 console.log("chat ok");
