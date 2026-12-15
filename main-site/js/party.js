@@ -746,7 +746,8 @@ async function attempt(nextMode, { relayFirst = false } = {}) {
   g.addEventListener("message", ({ detail }) => guest === g && onGuestMessage(detail.message));
   if (!snap && mode === "direct") notice("Connecting to the host.", { icon: "users" });
   try {
-    await g.connect(code, { pid: playerId(), hid: getPlayerId(), name: matchCtx ? matchSeatName() : savedName() || "Player" }, {
+    await g.connect(code, { pid: playerId(), name: matchCtx ? matchSeatName() : savedName() || "Player" }, {
+      hid: getPlayerId(),
       iceServers,
       timeoutMs: mode === "relay" ? RELAY_TIMEOUT_MS : undefined,
     });

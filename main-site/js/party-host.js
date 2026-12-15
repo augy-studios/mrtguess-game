@@ -200,6 +200,8 @@ export class PartyHost extends EventTarget {
 
     const net = new Host({ maxGuests: MAX_PLAYERS - 1 });
     this.net = net;
+    // Checked on the hello, before the link is seated or displaces anyone.
+    net.vet = (peer, metadata) => !this.refused(peer, metadata);
     net.addEventListener("status", ({ detail }) => {
       if (this.net !== net) return;
       // Something else holds the code: another tab, or the broker still
@@ -253,6 +255,16 @@ export class PartyHost extends EventTarget {
     if (!this.online) local.set(CODE_KEY, null);
   }
 
+  // Banned by peer id, seat id or hidden id. Remembers the peer id.
+  refused(id, metadata) {
+    const pid = cleanPid(metadata?.pid);
+    const hid = validPlayerId(metadata?.hid);
+    const banned =
+      this.bannedPeers.has(id) || (pid && this.room.banned.includes(pid)) || (hid && this.bannedIds.has(hid));
+    if (banned) this.bannedPeers.add(id);
+    return Boolean(banned);
+  }
+
   onJoin(id, metadata) {
     const pid = cleanPid(metadata?.pid);
     if (!pid || pid === HOST_PID) {
@@ -260,8 +272,7 @@ export class PartyHost extends EventTarget {
       return;
     }
     const hid = validPlayerId(metadata?.hid);
-    if (this.room.banned.includes(pid) || (hid && this.bannedIds.has(hid))) {
-      this.bannedPeers.add(id);
+    if (this.refused(id, metadata)) {
       this.net.dismiss(id, { type: "kicked" });
       return;
     }

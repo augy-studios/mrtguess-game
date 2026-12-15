@@ -134,6 +134,76 @@ clearInterval(host5.timer);
 assert.equal(host5.bannedIds.size, 0);
 assert.equal(window.sessionStorage.getItem("mrtguessr.party.bannedPids"), null);
 
+// The hidden id is only in the hello: never in the connect metadata.
+import { readFileSync } from "node:fs";
+import { mock } from "node:test";
+import { Host, Guest, PROTOCOL_VERSION } from "../main-site/js/p2p.js";
+const partySrc = readFileSync(new URL("../main-site/js/party.js", import.meta.url), "utf8");
+const connectCall = partySrc.match(/g\.connect\(code, \{[^}]*\}/)[0];
+assert.equal(/hid|getPlayerId/.test(connectCall), false);
+assert.match(partySrc, /hid: getPlayerId\(\)/); // passed to the hello instead
+assert.equal(readFileSync(new URL("../main-site/js/p2p.js", import.meta.url), "utf8").match(/peer\.connect\([^)]*\)/)[0].includes("hid"), false);
+
+const fakeLink = (peer, metadata) => {
+  const h = {};
+  return {
+    peer, metadata, open: true, closed: false, sent: [],
+    on(ev, fn) { h[ev] = fn; },
+    emit(ev, x) { h[ev]?.(x); },
+    send(m) { this.sent.push(m); },
+    close() { this.closed = true; h.close?.(); },
+  };
+};
+{
+  // The guest puts it in the hello.
+  const g = new Guest();
+  g.hid = HID;
+  g.link = fakeLink("host", {});
+  g.onLinkOpen(g.link);
+  assert.deepEqual(g.link.sent[0], { type: "hello", v: PROTOCOL_VERSION, hid: HID });
+
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const hn = new Host({ maxGuests: 1 });
+  const joined = [];
+  hn.addEventListener("join", ({ detail }) => joined.push(detail));
+  hn.vet = (peer, md) => !(md.hid === HID);
+  const open = (link) => { hn.bindLink(link); link.emit("open"); return link; };
+
+  // A seated guest is not displaced by a link that has not said hello.
+  const old = open(fakeLink("p1", { pid: "pidAAAAAAAA" }));
+  old.emit("data", { type: "hello", v: PROTOCOL_VERSION });
+  assert.equal(hn.links.size, 1);
+  const quiet = open(fakeLink("p2", { pid: "pidBBBBBBBB" }));
+  assert.equal(hn.links.has("p2"), false);
+  assert.equal(old.closed, false);
+  // No hello within 10 s: dropped, the incumbent untouched.
+  mock.timers.tick(9999);
+  assert.equal(quiet.closed, false);
+  mock.timers.tick(1);
+  assert.equal(quiet.closed, true);
+  assert.equal(old.closed, false);
+  // A banned hidden id under a new peer id: kicked before any seat or displacement.
+  const bad = open(fakeLink("p3", { pid: "pidCCCCCCCC" }));
+  bad.emit("data", { type: "chat", text: "x" }); // ignored until hello
+  bad.emit("data", { type: "hello", v: PROTOCOL_VERSION, hid: HID });
+  assert.deepEqual(bad.sent, [{ type: "kicked" }]);
+  assert.equal(bad.closed, true);
+  assert.equal(hn.links.has("p3"), false);
+  assert.equal(old.closed, false);
+  assert.equal(joined.length, 1);
+  // A clean hello replaces the incumbent and the join carries the hello's id.
+  const good = open(fakeLink("p4", { pid: "pidDDDDDDDD" }));
+  good.emit("data", { type: "hello", v: PROTOCOL_VERSION, hid: "22222222-2222-3333-4444-555555555555" });
+  assert.equal(old.closed, true);
+  assert.equal(joined.at(-1).metadata.hid, "22222222-2222-3333-4444-555555555555");
+  // Closing the host clears pending links.
+  const waiting = open(fakeLink("p5", { pid: "pidEEEEEEEE" }));
+  hn.close();
+  assert.equal(waiting.closed, true);
+  assert.equal(hn.pending.size, 0);
+  mock.timers.reset();
+}
+
 // Junk in storage makes a new id.
 const junkStore = mem();
 junkStore.setItem("uwugames.playerId", "no");
