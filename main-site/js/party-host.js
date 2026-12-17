@@ -63,6 +63,8 @@ const TAKEN_RETRY_MS = 2000;
 
 const CODE_KEY = "mrtguessr.party.hostCode";
 const ROOM_KEY = "mrtguessr.party.room";
+// A saved room older than this is not reopened.
+export const ROOM_TTL_MS = 15 * 60 * 1000;
 
 const storage = (kind) => ({
   get(key) {
@@ -103,13 +105,28 @@ export function savedBannedIds() {
   }
 }
 
-export function savedRoom() {
+// The stored room text as a room to carry on, or null when it is missing,
+// malformed or older than ROOM_TTL_MS. Pure, for scripts/test-room.mjs.
+export function parseRoom(raw, now = Date.now()) {
   try {
-    const saved = JSON.parse(session.get(ROOM_KEY) ?? "null");
-    return saved?.room?.seats ? saved : null;
+    const saved = JSON.parse(raw ?? "null");
+    if (!saved?.room?.seats) return null;
+    const at = Number(saved.at);
+    if (!(at > 0) || now - at > ROOM_TTL_MS || at > now + 60_000) return null;
+    return saved;
   } catch {
     return null;
   }
+}
+
+export function packRoom(code, room, now = Date.now()) {
+  return JSON.stringify({ code, room, at: now });
+}
+
+export function savedRoom() {
+  const saved = parseRoom(session.get(ROOM_KEY));
+  if (!saved) session.set(ROOM_KEY, null);
+  return saved;
 }
 
 export const cleanSeatName = (value) => cleanText(value, 20);
@@ -134,6 +151,7 @@ export class PartyHost extends EventTarget {
     super();
     this.stations = stations;
     this.saved = Boolean(saved);
+    this.resumedRoom = Boolean(saved) && !this.online; // an ordinary room reopened after a reload
     this.code = saved?.code ?? code ?? null;
     this.online = Boolean(saved?.room?.online ?? online);
     this.room = saved?.room ?? {
@@ -186,6 +204,9 @@ export class PartyHost extends EventTarget {
   // The page is unloading: guests rejoin the same code once it is back.
   announceReload() {
     this.net?.send({ type: "host-reload" });
+    // Worth reopening with a guest or a game; an empty lobby is not.
+    if (this.peers.size > 0 || this.room.phase !== "lobby" || this.online) this.save(Date.now());
+    else session.set(ROOM_KEY, null);
   }
 
   // Drops everybody and publishes a fresh code, for when the old one was
@@ -698,7 +719,7 @@ export class PartyHost extends EventTarget {
   save(now) {
     this.dirty = false;
     this.savedAt = now;
-    session.set(ROOM_KEY, JSON.stringify({ code: this.code, room: this.room }));
+    session.set(ROOM_KEY, packRoom(this.code, this.room, now));
   }
 
   broadcast() {

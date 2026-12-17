@@ -1135,6 +1135,8 @@ function drawLobby(s) {
       ? autoNote()
       : matchCtx?.resumed && matchCtx.role === "host"
         ? `Reopened your online match: players can rejoin with code ${s.code ?? ""}.`
+        : room?.resumedRoom && s.phase === "lobby"
+        ? `Reopened your game. Players can rejoin with code ${s.code ?? ""}.`
         : ready
         ? ""
         : "Waiting for at least one more player."
