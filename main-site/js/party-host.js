@@ -133,6 +133,7 @@ export class PartyHost extends EventTarget {
   constructor({ stations, name, saved = null, code = null, online = false, resumed = false }) {
     super();
     this.stations = stations;
+    this.saved = Boolean(saved);
     this.code = saved?.code ?? code ?? null;
     this.online = Boolean(saved?.room?.online ?? online);
     this.room = saved?.room ?? {
@@ -178,12 +179,19 @@ export class PartyHost extends EventTarget {
 
   open() {
     const stored = this.code ?? (this.online ? null : local.get(CODE_KEY));
+    this.reopened = Boolean(this.saved) || isValidCode(stored);
     this.startNet(isValidCode(stored) ? stored : generateCode());
+  }
+
+  // The page is unloading: guests rejoin the same code once it is back.
+  announceReload() {
+    this.net?.send({ type: "host-reload" });
   }
 
   // Drops everybody and publishes a fresh code, for when the old one was
   // shown to people who should not have it.
   newCode() {
+    this.reopened = false;
     this.startNet(generateCode());
   }
 
@@ -206,16 +214,16 @@ export class PartyHost extends EventTarget {
       if (this.net !== net) return;
       // Something else holds the code: another tab, or the broker still
       // releasing it after a reload. A fresh code, once.
-      if (detail.taken && this.online) {
-        // An online match keeps its code, which its players are rejoining:
+      if (detail.taken && (this.online || this.reopened) && (this.takenTries ?? 0) < TAKEN_TRIES) {
+        // A reopened room keeps its code, which its players are rejoining:
         // the broker is likely still releasing it after a reload.
         this.takenTries = (this.takenTries ?? 0) + 1;
-        if (this.takenTries <= TAKEN_TRIES) {
-          setTimeout(() => this.net === net && this.startNet(code), TAKEN_RETRY_MS);
-          return;
-        }
-      } else if (detail.taken && !this.retriedTaken) {
+        setTimeout(() => this.net === net && this.startNet(code), TAKEN_RETRY_MS);
+        return;
+      }
+      if (detail.taken && !this.online && !this.retriedTaken) {
         this.retriedTaken = true;
+        this.reopened = false;
         this.startNet(generateCode());
         return;
       }

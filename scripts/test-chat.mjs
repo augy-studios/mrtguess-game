@@ -191,8 +191,14 @@ const fakeLink = (peer, metadata) => {
   assert.equal(hn.links.has("p3"), false);
   assert.equal(old.closed, false);
   assert.equal(joined.length, 1);
-  // A clean hello replaces the incumbent and the join carries the hello's id.
-  const good = open(fakeLink("p4", { pid: "pidDDDDDDDD" }));
+  // A different player is turned away and the incumbent keeps the seat.
+  const stranger = open(fakeLink("p4", { pid: "pidDDDDDDDD" }));
+  stranger.emit("data", { type: "hello", v: PROTOCOL_VERSION });
+  assert.deepEqual(stranger.sent, [{ type: "full" }]);
+  assert.equal(stranger.closed, true);
+  assert.equal(old.closed, false);
+  // The same player on a new link replaces the old one; the join carries the hello's id.
+  const good = open(fakeLink("p6", { pid: "pidAAAAAAAA" }));
   good.emit("data", { type: "hello", v: PROTOCOL_VERSION, hid: "22222222-2222-3333-4444-555555555555" });
   assert.equal(old.closed, true);
   assert.equal(joined.at(-1).metadata.hid, "22222222-2222-3333-4444-555555555555");

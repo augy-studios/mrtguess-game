@@ -229,6 +229,16 @@ class Connection extends EventTarget {
   }
 }
 
+/* ---- seats ---- */
+
+// Whether a newcomer with `pid` may be seated, given the pids of the links
+// already seated (null for a link with none). The same pid is a reconnect and
+// replaces its own old link; anybody else is `full` once the seats are taken.
+export function seatDecision({ maxGuests, heldPids, pid }) {
+  const others = heldPids.filter((p) => !(pid && p === pid)).length;
+  return others >= maxGuests ? "full" : "seat";
+}
+
 /* ---- host ---- */
 
 export class Host extends Connection {
@@ -304,17 +314,13 @@ export class Host extends Connection {
       link.close({ flush: true });
     };
     if (this.vet && !this.vet(link.peer, metadata)) return refuse("kicked");
-    // The same player on a new link, after a reload or a dropped channel:
-    // the old link is stale, and holding it would cost them their seat.
+    // A stranger never disturbs a seated guest; the same pid on a new link
+    // (a reload or a dropped channel) replaces its own stale one.
     const seat = link.metadata?.pid;
+    const heldPids = [...this.links.values()].map((l) => l.metadata?.pid ?? null);
+    if (seatDecision({ maxGuests: this.maxGuests, heldPids, pid: seat }) === "full") return refuse("full");
     if (seat) {
       for (const old of [...this.links.values()]) if (old.metadata?.pid === seat) this.drop(old);
-    }
-    if (this.maxGuests === 1) {
-      // The newcomer replaces the incumbent.
-      for (const old of [...this.links.values()]) this.drop(old);
-    } else if (this.links.size >= this.maxGuests) {
-      return refuse("full");
     }
     this.links.set(link.peer, link);
     this.dispatchEvent(new CustomEvent("join", { detail: { id: link.peer, metadata } }));

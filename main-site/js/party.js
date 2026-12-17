@@ -52,11 +52,14 @@ const MATCH_MAX = MAX_PLAYERS;
 // A direct attempt still connecting after this long warms the relay
 // credentials, in case it fails.
 const PREFETCH_AFTER_MS = 5000;
-// After a dropped link: wait this long, then try again, this many times.
-const RETRY_MS = 2000;
-const RETRIES = 4;
+// After a dropped link: try again with these waits (the last repeats), for
+// this long in all.
+const RETRY_DELAYS = [1500, 3000, 5000];
+const RECONNECT_MS = 120_000;
 // Nothing from the host for this long reads as a stale link.
 const STALE_MS = 2000;
+// ...and this long reads as a host that is gone.
+const HOST_GONE_MS = 6000;
 
 const $ = (id) => document.getElementById(id);
 
@@ -92,6 +95,7 @@ let prefetchTimer = null;
 let snap = null;
 let lastHeard = 0;
 let retries = 0;
+let reconnectUntil = 0; // Date.now() deadline while rejoining a lost host
 let retryTimer = null;
 let customLength = false;
 let search = null; // MatchSearch, while looking for a match
@@ -559,6 +563,7 @@ function joinMatch(m) {
   code = m.code;
   role = "guest";
   retries = 0;
+  reconnectUntil = 0;
   resetDrawn();
   session.set(GUEST_KEY, m.code);
   connect();
@@ -757,6 +762,12 @@ async function attempt(nextMode, { relayFirst = false } = {}) {
 }
 
 function unreachable() {
+  // Rejoining a lost host: the path is fine, the host may still be loading.
+  if (reconnecting()) {
+    notice("Host disconnected. Reconnecting.", { icon: "users" });
+    scheduleRetry();
+    return;
+  }
   if (matchCtx?.resumed) clearMatch();
   // Never opened, directly or through the relay: a network that will not
   // carry it, not the host leaving.
@@ -781,13 +792,13 @@ function onGuestStatus({ status, message, type }) {
       }
       if (!snap) {
         if (mode === "relay") notice("Trying another route to the host.", { icon: "users" });
-        else notice(retries ? "Reconnecting to the host." : "Connecting to the host.", { icon: "users" });
+        else if (reconnecting()) notice("Host disconnected. Reconnecting.", { icon: "users" });
+        else notice("Connecting to the host.", { icon: "users" });
       }
       break;
     case "connected": {
       clearTimeout(prefetchTimer);
       session.set(RELAY_KEY, mode === "relay" ? code : null);
-      retries = 0;
       lastHeard = performance.now();
       if (!snap) notice("Connected. Waiting for the host.", { icon: "users" });
       // The relay attempt keeps the STUN servers, so a direct pair can still
@@ -826,12 +837,14 @@ function onGuestStatus({ status, message, type }) {
         retryTimer = setTimeout(() => role === "guest" && connect(), RETRY_UNAVAILABLE_MS);
         return;
       }
-      // While reconnecting, "nobody on that code" is usually the host
-      // reloading. Keep trying a few times.
-      if (retries > 0 && retries < RETRIES && (type === "peer-unavailable" || !type)) {
+      // While reconnecting, "nobody on that code" is the host that has not
+      // registered again yet. Keep trying.
+      if (reconnecting() && (type === "peer-unavailable" || !type)) {
+        notice("Host disconnected. Reconnecting.", { icon: "users" });
         scheduleRetry();
         return;
       }
+      reconnectUntil = 0;
       snap = null;
       if (matchCtx?.resumed) clearMatch();
       notice(message || "The connection failed.", { retry: true, icon: "offline" });
@@ -841,33 +854,51 @@ function onGuestStatus({ status, message, type }) {
   }
 }
 
+const reconnecting = () => reconnectUntil > 0 && Date.now() < reconnectUntil;
+
+// The host is gone or reloading: hang up the dead link and keep rejoining the
+// same code for a while.
 function lostHost() {
   snap = null;
-  if (retries < RETRIES) {
-    notice("Lost the connection to the host. Reconnecting.", { icon: "users" });
+  const g = guest;
+  guest = null;
+  g?.close();
+  if (!reconnectUntil) reconnectUntil = Date.now() + RECONNECT_MS;
+  if (reconnecting()) {
+    notice("Host disconnected. Reconnecting.", { icon: "users" });
     scheduleRetry();
   } else {
+    reconnectUntil = 0;
     notice("Lost the connection to the host.", { retry: true, icon: "offline" });
   }
 }
 
 function scheduleRetry() {
+  const wait = RETRY_DELAYS[Math.min(retries, RETRY_DELAYS.length - 1)];
   retries += 1;
   clearTimeout(retryTimer);
-  retryTimer = setTimeout(() => role === "guest" && connect(), RETRY_MS * retries);
+  retryTimer = setTimeout(() => role === "guest" && connect(), wait);
 }
 
 const ENDINGS = {
   full: `This game is full: it has ${MAX_PLAYERS} players already.`,
   kicked: "The host removed you from the game.",
-  closed: "The host ended the party.",
+  closed: "The host left the game.",
   outdated: "This device has an older version of the game. Reload the page to update it.",
 };
 
 function onGuestMessage(message) {
   lastHeard = performance.now();
+  if (message.type === "host-reload") {
+    lostHost();
+    return;
+  }
   if (message.type === "state") {
-    if (typeof message.phase === "string" && Array.isArray(message.players)) draw(message);
+    if (typeof message.phase === "string" && Array.isArray(message.players)) {
+      retries = 0;
+      reconnectUntil = 0;
+      draw(message);
+    }
     return;
   }
   if (message.type === "chat") {
@@ -1561,16 +1592,23 @@ function wire() {
     if (role !== "guest") return;
     if (guest?.status === "connected") guest.send({ type: "ping" });
     if (snap) drawBar();
+    // Nothing from the host for a while: it is gone, whatever the link says.
+    if (guest?.status === "connected" && performance.now() - lastHeard > HOST_GONE_MS) lostHost();
   }, 1000);
 
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) return;
     if (role) keepAwake(true);
     // Back from the background with a link that died meanwhile.
-    if (role === "guest" && guest?.status === "dropped") {
+    if (role === "guest" && (guest?.status === "dropped" || (reconnecting() && !guest))) {
       retries = 0;
       connect();
     }
+  });
+
+  // A reload or close of the hosting tab: tell the guests to come back.
+  window.addEventListener("pagehide", () => {
+    if (role === "host") room?.announceReload();
   });
 
   // Closing the hosting tab ends the game for everybody in it.
